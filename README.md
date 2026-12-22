@@ -66,10 +66,23 @@ No installer or external packages required. Copy [SKILL.md](SKILL.md) to your AI
 ### Quick PowerShell Install (Windows)
 
 ```powershell
-# Antigravity
+# Antigravity (change path for Codex/Claude Code using the table above)
 $dst = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"
-New-Item -ItemType Directory -Force -Path $dst | Out-Null
+New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
 Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -OutFile "$dst\SKILL.md"
+Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -OutFile "$dst\scripts\preflight_audit.py"
+```
+
+### Quick Install (Linux / macOS)
+
+```bash
+# Antigravity (change path for Codex: ~/.codex/skills/... or Claude Code: ~/.claude/skills/...)
+DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"
+mkdir -p "$DST/scripts"
+curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -o "$DST/SKILL.md"
+curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -o "$DST/scripts/preflight_audit.py"
+# Run with python3:
+python3 "$DST/scripts/preflight_audit.py" --hf openai-community/gpt2
 ```
 
 ### Example Usage Prompt

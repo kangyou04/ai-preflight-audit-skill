@@ -66,9 +66,23 @@ python -m unittest discover -s tests -v
 ### Windows PowerShell 한 줄 설치 (Antigravity 기준)
 
 ```powershell
+# Codex/Claude Code는 위 표의 경로로 $dst 만 바꿔서 실행하세요
 $dst = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"
-New-Item -ItemType Directory -Force -Path $dst | Out-Null
+New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
 Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -OutFile "$dst\SKILL.md"
+Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -OutFile "$dst\scripts\preflight_audit.py"
+```
+
+### Linux / macOS 한 줄 설치 (bash / zsh)
+
+```bash
+# Codex: ~/.codex/skills/... | Claude Code: ~/.claude/skills/...
+DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"
+mkdir -p "$DST/scripts"
+curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -o "$DST/SKILL.md"
+curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -o "$DST/scripts/preflight_audit.py"
+# 실행 예시 (python3 사용):
+python3 "$DST/scripts/preflight_audit.py" --hf openai-community/gpt2
 ```
 
 ### 사용 예시
