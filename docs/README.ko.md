@@ -1,7 +1,7 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.1)
 
-**AI 코딩 에이전트 전용 사전 보안 감사 스킬 (`SKILL.md` 단독 배포 · Windows / macOS / Linux 공통)**  
-외부 GitHub 저장소·ZIP·`SKILL.md`·MCP·프롬프트·Hugging Face 모델을 **클론·다운로드·설치·IDE 오픈하기 전에** 먼저 읽기 전용으로 점검해 줍니다.
+**AI 코딩 에이전트 전용 사전 보안 감사 스킬 (`SKILL.md` + 외부 패키지 0개 Python CLI · Windows / macOS / Linux 공통)**  
+외부 GitHub 저장소·ZIP·`SKILL.md`·`.devcontainer`·`.mcp.json`·프롬프트·Hugging Face 모델을 **클론·다운로드·설치·IDE 오픈하기 전에** 먼저 읽기 전용으로 점검해 줍니다.
 
 > **언어:** [English](../README.md) | **한국어**  
 > **함께 쓰면 좋은 Windows 앱:** AI를 거치지 않고 크롬·웨일·엣지에서 **직접 받은 파일(`Downloads` 폴더) 실시간 스캔**, 숨김 카나리 미끼, USB 반출 제어, 마이크·카메라 감시까지 필요하시면 **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)**를 함께 사용해 보세요.
@@ -27,6 +27,29 @@
 5. **4단계 — Hugging Face 사전 점검 (`HF 0단계`):** 가중치 다운로드 전 Hub API 메타데이터만 조회해 Pickle 위험 포맷(`.safetensors`/`.gguf` 최우선), 커스텀 `.py`, `auto_map`, `chat_template` SSTI 여부 확인
 
 ---
+
+## 한 줄 CLI 실행 (v3.1 · Python 3.10+ 표준 라이브러리 전용)
+
+종료 코드: `0` = 안전(통과) / `2` = 위험 항목 발견(즉시 중단) / `1` = 오류.
+
+```bash
+# 1) GitHub 저장소 클론 전 Zero-Byte 원격 파일 트리 점검
+python scripts/preflight_audit.py --github OWNER/REPO
+
+# 2) Hugging Face 모델 다운로드 전 Zero-Byte 점검 (Pickle / auto_map / chat_template SSTI)
+python scripts/preflight_audit.py --hf OWNER/REPO --hf-kind models
+
+# 3) 로컬 폴더 읽기 전용 전수 감사 (.github, .devcontainer, .mcp.json, 훅, 문서, 소스코드, 의존성)
+python scripts/preflight_audit.py --path ./some-repo
+
+# CI/CD 연동용 JSON 출력 시 --json 추가
+```
+
+## 단위 테스트 실행
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## 설치 방법 (`SKILL.md` 파일 하나만 복사)
 

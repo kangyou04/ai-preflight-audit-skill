@@ -1,7 +1,7 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.1)
 
-**Standalone AI coding agent security skill (`SKILL.md`)** for Windows, macOS, and Linux.  
-Audit **GitHub repositories, ZIP archives, third-party `SKILL.md` skills, MCP configs, prompts, and Hugging Face models** *before* your AI agent clones, installs, or opens them.
+**Standalone AI coding agent security skill (`SKILL.md` + zero-dependency Python CLI)** for Windows, macOS, and Linux.  
+Audit **GitHub repositories, ZIP archives, third-party `SKILL.md` skills, `.devcontainer`, `.mcp.json`, prompts, and Hugging Face models** *before* your AI agent clones, installs, or opens them.
 
 > **Language:** **English** | [한국어](docs/README.ko.md)  
 > **Companion Windows Desktop App:** Need real-time `Downloads` folder scanning, hidden Canary Decoy traps, USB DLP, and mic/camera alerts without an AI agent? Check out **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)**.
@@ -28,7 +28,30 @@ Modern supply-chain attacks target **AI agent configs, free prompts, and model f
 
 ---
 
-## How to Install (Copy Just `SKILL.md`)
+## One-Line CLI Usage (v3.1 — Python 3.10+ Stdlib Only)
+
+Exit codes: `0` = clean, `2` = findings detected (stop immediately), `1` = error.
+
+```bash
+# 1) Zero-byte GitHub remote tree check (before cloning)
+python scripts/preflight_audit.py --github OWNER/REPO
+
+# 2) Zero-byte Hugging Face check (Pickle, custom .py, auto_map, chat_template SSTI)
+python scripts/preflight_audit.py --hf OWNER/REPO --hf-kind models
+
+# 3) Local folder read-only audit (.github, .devcontainer, .mcp.json, hooks, docs, source code, deps)
+python scripts/preflight_audit.py --path ./some-repo
+
+# Add --json for machine-readable CI/CD output
+```
+
+## Run Unit Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## How to Install (Copy `SKILL.md` + `scripts/`)
 
 No installer or external packages required. Copy [SKILL.md](SKILL.md) to your AI coding agent's skill directory:
 
