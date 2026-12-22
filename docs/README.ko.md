@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.6)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.7)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -21,20 +21,20 @@
 - **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
 - **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.6)
+## 점검 범위 (v3.7)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
 | 인코딩 & Fail-closed | UTF-8 BOM·UTF-16LE/BE·UTF-32 자동 디코딩, 텍스트/설정 내 NUL 바이트·손상된 고위험 JSON/TOML·용량 초과 고위험 설정(로컬 앞뒤 슬라이스 스캔)·원격 미조회 고위험 파일을 조용히 통과시키지 않고 차단 |
 | 열기·클론 시 자동 실행 & 승인 우회 | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json`(`task.allowAutomaticTasks`, `chat.tools.autoApprove`, `terminal.integrated.env.*`/`profiles.*`, `git.path`·사전 포함된 `.venv` 바이너리 가로채기), `.vscode/launch.json`, `*.code-workspace`, 에이전트 `hooks`/`hooks.json`/`enableAllProjectMcpServers`/`bypassPermissions`/`dangerouslyDisableSandbox`/훅 은폐 키/API Base URL 변조(`ANTHROPIC_BASE_URL` 등), `.devcontainer`, `.envrc`, `.github/setup.js`, `.husky/`, 워크플로(`pull_request_target` 시크릿 유출·PromptPwnd) |
 | Git & 서브모듈 | `.git/config` INI(한 줄 `[sec] k = v` 구문 포함: `fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, `remote.*.uploadpack`/`receivepack`/`ext::`, 위험 `pager`/`editor`/`askpass`, 셸 alias, `diff.command`/`merge.driver`, 엄격한 `git-lfs` 검증, 셸 credential helper, 저장소 내 `[include]` 재귀 추적), `.gitmodules`(`update = !명령`, `ext::`, 옵션 인젝션 URL, 경로 이탈), 압축파일 속 활성 `.git/hooks/*` |
-| 에이전트 지침 & 프롬프트 인젝션 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — 드로퍼, 영/한 지시 무시·사용자 은폐 지시(스마트 아포스트로피 정규화·부정문 억제), 숨김 HTML/마크다운 주석·`<IMPORTANT>` 태그 인젝션, CSS/KaTeX 숨김 텍스트, 마크다운 이미지·Camo·JSON `$schema`·DNS 렌더링 유출, 자연어 자격증명 수집, Rules File Backdoor·`SOUL.md`/`MEMORY.md` 변조, 동적 선실행·YAML `Action-Required`, 가짜 스킬 암호화 ZIP 트랩, MCP Tool Shadowing, 외부 AI 지침 파일 목록 상시 안내(`agent_instruction_present`) |
+| 에이전트 지침 & 프롬프트 인젝션 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`, `MEMORY.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.clinerules`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — 드로퍼·macOS `osascript`, 영/한 지시 무시·사용자 은폐 지시, ToxicSkills 순수 자연어 비밀 환경변수 유출, OWASP AST05 외부 문서 URL 러그풀, 빈줄 패딩 우회 및 최대 64 KB HTML/마크다운 주석·`<IMPORTANT>` 태그 인젝션, CSS/KaTeX 숨김 텍스트, 마크다운 이미지·Camo·JSON `$schema`·DNS 렌더링 유출, Rules File Backdoor·메모리/설정 변조, 동적 선실행·YAML `Action-Required`(`--github` 원격 `SKILL.md` 스크립트 추적 포함), 가짜 스킬/OpenClawCLI 트랩, MCP Tool Shadowing, 외부 AI 지침 파일 목록 상시 안내(`agent_instruction_present`) |
 | 숨은 유니코드 | BiDi/Tag 제어 문자 1개라도 즉시 경보(Trojan Source / ASCII Smuggling, 정상 국기 이모지 제외), 폭 0 문자 3개 이상(이모지 연결 문자는 제외) |
 | MCP · Codex · OpenCode | `.mcp.json` / `mcp.json` / `.windsurf/mcp_config.json`, `.codex/config.toml`, `opencode.json`의 셸·다운로더·`env`/`nohup`/`timeout` 래퍼·인라인 `python -c`/`node -e` 실행, `npx`/`uvx`, 위험 `env`·API Base URL 변조, 외부 엔드포인트, MCP 독스트링 툴 포이즈닝·가로채기 |
-| 패키지 & 훅 참조 스크립트 | npm `preinstall/install/postinstall/prepare/dependencies`(로컬·원격 `npm run` 간접 참조, `--require=`·`python -m` 추적, `--github` 라운드로빈 공정 큐, `github:`/`gitlab:`/`link:`/`owner/repo` 단축 의존성), `.npmrc`(`onload-script`, `script-shell`, 비공식 레지스트리), `pyproject.toml` 로컬 `backend-path`·URL 의존성, `requirements.txt`(`-r` 재귀 추적·비공식 인덱스), 소규모 번들 `node_modules/`(≤50파일) 메모리 로더 정밀 스캔(LeaderboardCoup), 사전 포함된 `node_modules`/`.venv` 경고 |
+| 패키지 & 훅 참조 스크립트 | npm `preinstall/install/postinstall/prepare/dependencies`(로컬·원격 `npm run` 간접 참조, `--require=`·`python -m` 추적, `--github` 라운드로빈 공정 큐, 단축 의존성), `.npmrc`(`onload-script`, `script-shell`, 비공식 레지스트리), `pyproject.toml` 로컬 `backend-path`·URL 의존성, `requirements.txt`(`-r` 재귀 추적·비공식 인덱스), **로컬 및 원격 `--github`** 번들 `node_modules/` 검사(LeaderboardCoup 위장 패키지·50파일 초과 패딩에도 `@tsconfig/strictest` 실행 JS 탐지·SHA-256 악성 해시·EtherHiding/C2 IoC·WSL `/mnt/c/`·Windows `hosts` 변조), `/.well-known/skills/index.json` 카탈로그, 사전 포함된 `node_modules`/`.venv` 경고 |
 | 소스코드 & `dist/`·`build/` | 확장자 없는 `#!` 셔뱅 스크립트, 브라우저·지갑·SSH/AWS·GitHub CLI·kube·Docker·npmrc·에이전트 자격증명 접근, 난독화, `trust_remote_code=True`, 안전하지 않은 pickle/`torch.load`, 코드 속 드로퍼(다중 줄 호출·줄 끝 주석으로 활성 실행·읽기 강등 불가; `tests/` 내 활성 실행·난독화·자격증명 읽기는 차단 유지) |
-| 실행 파일 · 아카이브 · 심볼릭 링크 | 확장자 **와** 매직 바이트(64 KB PE 스텁·ELF·단일/Universal Mach-O) 위장 실행 파일 및 `.pytest_cache`/`__pycache__` 은닉 실행 파일 판별, 중첩 `.zip`/`.whl` 내부 목록 읽기 전용 검사, 로컬·원격 `.pyc`/`.pyo` 바이트코드, 로컬·원격 Git 심볼릭 링크(`mode 120000`) 저장소 이탈 차단(`CRITICAL`) |
-| Hugging Face | `OWNER/REPO` 및 전체 Hub URL 지원, `meta["sha"]` 커밋 고정 조회, 루트·하위 폴더 `*/config.json`·`*/tokenizer_config.json`(Diffusers/ComfyUI) 검사, pickle·Keras/HDF5 단독 가중치(HIGH) vs safetensors/gguf 대체본 존재(WARN), 커스텀 `.py`, `auto_map`, 설정 조회 실패 시 `hf_config_uninspected` 차단, `chat_template`/`.jinja` SSTI(`|attr()`·첨자 16진수 이스케이프 포함) |
+| 실행 파일 · 아카이브 · 심볼릭 링크 | 확장자 **와** 매직 바이트(64 KB PE 스텁·ELF·단일/Universal Mach-O) 위장 실행 파일 및 `.pytest_cache`/`__pycache__` 은닉 실행 파일 판별, 중첩 `.zip`/`.whl`/`.docx`/`.xlsx`/`.pptx`/`.docm`/`.vsix`/`.jar` 읽기 전용 검사(Office VBA 매크로·`.docx`/`.odt` XML 숨김 프롬프트 인젝션·`.vsix` `package.json`), 로컬·원격 `.pyc`/`.pyo` 바이트코드, 로컬·원격 Git 심볼릭 링크(`mode 120000`) 저장소 이탈 차단(`CRITICAL`) |
+| Hugging Face · Ollama · GGUF | `OWNER/REPO` 및 전체 Hub URL 지원, `meta["sha"]` 커밋 고정 조회, 루트·하위 폴더 `*/config.json`·`*/tokenizer_config.json` 및 Ollama `Modelfile` 검사, pickle·Keras/HDF5 단독 가중치(HIGH) vs safetensors/gguf 대체본 존재(WARN), 커스텀 `.py`, `auto_map`, 설정 조회 실패 시 `hf_config_uninspected` 차단, `chat_template`/`.jinja`/`Modelfile` SSTI **및** Agent Takeout 프롬프트 인젝션·드로퍼 탐지, 로컬 `.gguf` 헤더 `tokenizer.chat_template` 읽기 전용 검사 |
 
 `--github`는 위험 파일과 설치 훅이 호출하는 로컬 스크립트를 **메모리로만** 받아 내용까지 확인하며 클론하거나 디스크에 저장하지 않습니다. `--hf`는 Hub 메타데이터와 작은 JSON·Jinja 템플릿만 읽고 가중치는 받지 않습니다.
 
@@ -66,7 +66,7 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 ### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.6.0"
+$ver  = "v3.7.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -85,7 +85,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 ### Linux / macOS
 
 ```bash
-VER=v3.6.0
+VER=v3.7.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"

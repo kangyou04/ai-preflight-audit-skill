@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.7.0 — 2026-12-22
+
+### skills.sh LeaderboardCoup, OWASP AST05/AST08, ToxicSkills & Agent Takeout hardening
+- **Remote `--github` LeaderboardCoup parity & `SKILL.md` script chasing:** inspects committed `node_modules/` in `--github` mode (flagging disguised helper packages, trojanized `@tsconfig/strictest/*.js`, and fetching small bundled JS files at priority 1 with fail-closed `uninspected_high_risk`), chases local scripts referenced inside `SKILL.md`/`CLAUDE.md`, broadens YAML `Action-Required:` frontmatter detection beyond literal `Run`, and checks O(1) known trojan packages even if `node_modules/` is padded past 50 files.
+- **Trail of Bits scanner-evasion defenses (OWASP AST08):** raises HTML comment, `<IMPORTANT>` framing-tag, and YAML frontmatter scan limits from 4 KB to 64 KB (flagging oversized/unclosed HTML comments and ≥500 consecutive / ≥5,000 total blank-line padding in instruction files), and extends read-only archive inspection to `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm`, `.pptm`, `.odt`, `.vsix`, and `.jar` (detecting Office `vbaProject.bin` macros, hidden prompt injections inside bounded `.docx`/`.odt` XML, `.pyc` inside archives, and `.vsix` `package.json` hooks).
+- **LeaderboardCoup fixed IoCs, SHA-256 hashes & cross-boundary patterns:** adds zero-FP SHA-256 hashes and filenames (`dxgibudget.exe`, `icmhost.exe`, `matrix-cache.bin`), EtherHiding smart contract & backup C2/relay/header IoCs, static `/.well-known/skills/index.json` catalog checks, bidirectional `inflateRawSync`/`runInThisContext` detection, WSL `/mnt/c/` host-targeting and Windows `hosts` file tampering checks, and Chrome App-Bound Encryption (`Google Chromekey1/2`, `NCryptOpenKey`) / `RobloxCookies.dat` credential paths.
+- **OWASP AST05 external rug-pull, ToxicSkills env-var exfil & OpenClaw/AMOS:** detects imperative dynamic fetching of unpinned external instruction URLs (`external_instruction_url`), natural-language secret environment-variable exfiltration (`env_var_exfil_prompt`, e.g. `$ANTHROPIC_API_KEY` / `$GITHUB_TOKEN` appended to URLs), `OpenClawCLI` fake-prerequisite terminal paste traps, and macOS `osascript` credential-dialog/shell droppers.
+- **JFrog Agent Takeout (HF, Ollama `Modelfile`, local `.gguf`):** scans Hugging Face `chat_template`/`.jinja` and Ollama `Modelfile` (`SYSTEM`/`TEMPLATE`) for prompt-injection and dropper payloads (not just Jinja2 SSTI), and performs read-only local `.gguf` header inspection (first 256 KB only, weights never loaded) on `tokenizer.chat_template`.
+- **Expanded persistent agent file coverage:** adds `SOUL.md`, `MEMORY.md`, `.clinerules`, `.cline/`, and `.opencode/` to agent instruction/directory classification.
+
 ## v3.6.0 — 2026-12-22
 
 ### Prompt-injection & 2025–2026 agent supply-chain threat intelligence expansion

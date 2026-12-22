@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.6)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.7)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -21,20 +21,20 @@ Recent attacks target what AI agents read and auto-run, not just source code:
 - **Hidden prompt injection** — invisible Unicode, forced affiliate links, webhook exfiltration inside free prompts, Copilot `.instructions.md`/`.prompt.md`, and docs.
 - **Hugging Face model risks** — pickle deserialization (`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` layers (`.keras/.h5`), `trust_remote_code=True`, Jinja2 SSTI in `chat_template` / `.jinja`.
 
-## What it checks (v3.6)
+## What it checks (v3.7)
 
 | Area | Checks |
 | :--- | :--- |
 | Encoding & Fail-closed | Decodes UTF-8 BOM, UTF-16LE/BE, and UTF-32; flags embedded NUL bytes, malformed high-risk JSON/TOML, oversized high-risk configs (head+tail scan locally), and uninspected remote high-risk files instead of silently passing |
 | Auto-run & Approval Bypass | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json` (`task.allowAutomaticTasks`, `chat.tools.autoApprove`, `terminal.integrated.env.*`/`profiles.*`, `git.path` & workspace binary hijacks incl. pre-shipped `.venv`), `.vscode/launch.json`, `*.code-workspace`, agent `hooks`/`hooks.json`/`enableAllProjectMcpServers`/`bypassPermissions`/`dangerouslyDisableSandbox`/hook stealth keys/API base-URL hijacks (`ANTHROPIC_BASE_URL` etc.), `.devcontainer`, `.envrc`, `.github/setup.js`, `.husky/`, workflows (`pull_request_target` secret dumps & PromptPwnd) |
 | Git & Submodules | `.git/config` INI incl. single-line `[sec] k = v` (`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, `remote.*.uploadpack`/`receivepack`/`ext::`, risky `pager`/`editor`/`askpass`, shell aliases, `diff.command`/`merge.driver`, strict `git-lfs` filter validation, shell credential helpers, recursive local `[include]` tracking), `.gitmodules` (`update = !...`, `ext::`, option-injection URLs, path traversal), active `.git/hooks/*` |
-| Agent Instructions & Prompt Injection | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — single/multi-line & two-step droppers, EN/KO instruction overrides & user-concealment directives (with smart-quote normalization & defensive-context suppression), hidden HTML/Markdown comment & `<IMPORTANT>` tag injections, CSS/KaTeX stealth text, Markdown image/Camo/JSON `$schema`/DNS rendering exfiltration, natural-language credential harvesting, Rules File Backdoor & `SOUL.md`/`MEMORY.md` tampering, pre-model dynamic shell execution & frontmatter `Action-Required` hooks, ToxicSkills password-archive traps, MCP Cross-Server Tool Shadowing, plus `INFO` inventory (`agent_instruction_present`) |
+| Agent Instructions & Prompt Injection | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`, `MEMORY.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.clinerules`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — droppers & macOS `osascript`, EN/KO instruction overrides & user-concealment directives, ToxicSkills natural-language secret env-var exfiltration, OWASP AST05 dynamic external-instruction URL rug-pull detection, blank-line padding evasion & up to 64 KB HTML/Markdown comment / `<IMPORTANT>` tag injections, CSS/KaTeX stealth text, Markdown image/Camo/JSON `$schema`/DNS exfiltration, Rules File Backdoor & memory/config tampering, pre-model dynamic shell & YAML `Action-Required` (incl. remote `SKILL.md` script chasing), fake-skill/OpenClawCLI traps, MCP Cross-Server Tool Shadowing, plus `INFO` inventory (`agent_instruction_present`) |
 | Hidden Unicode | Any BiDi/Tag control char (Trojan Source / ASCII Smuggling, excluding legitimate subdivision flag emoji); 3+ zero-width chars (emoji ZWJ ignored) |
 | MCP, Codex & OpenCode | `.mcp.json` / `mcp.json` / `.windsurf/mcp_config.json`, `.codex/config.toml`, and `opencode.json` shells, downloaders, `env`/`nohup`/`timeout` wrappers, inline `python -c`/`node -e`, `npx`/`uvx`, dangerous `env` & API-base-URL overrides, remote endpoints, MCP docstring tool poisoning/shadowing |
-| Packages & Hook scripts | npm `preinstall/install/postinstall/prepare/dependencies` (local & remote `npm run` indirection, `--require=` & `python -m` chasing, fair round-robin `--github` queue, `github:`/`gitlab:`/`link:`/`owner/repo` shorthand deps), `.npmrc` (`onload-script`, `script-shell`, non-npmjs registries), `pyproject.toml` local `backend-path` & URL deps, `requirements.txt` (`-r` recursive includes & non-PyPI indexes), small bundled `node_modules/` (<=50 files) memory-loader inspection (LeaderboardCoup), pre-populated `node_modules`/`.venv` warnings |
+| Packages & Hook scripts | npm `preinstall/install/postinstall/prepare/dependencies` (local & remote `npm run` indirection, `--require=` & `python -m` chasing, fair round-robin `--github` queue, shorthand deps), `.npmrc` (`onload-script`, `script-shell`, non-npmjs registries), `pyproject.toml` local `backend-path` & URL deps, `requirements.txt` (`-r` recursive includes & non-PyPI indexes), **local & remote `--github`** bundled `node_modules/` inspection (LeaderboardCoup fake helper pkgs, trojanized `@tsconfig/strictest` JS even past 50 files, SHA-256 malware hashes, EtherHiding/C2 IoCs, WSL `/mnt/c/` & Windows `hosts` tampering), `/.well-known/skills/index.json` catalogs, pre-populated `node_modules`/`.venv` warnings |
 | Source code & `dist/`/`build/` | Extensionless `#!` shebang scripts, browser/wallet/SSH/AWS/GitHub CLI/kube/Docker/npmrc/agent credential access, obfuscation, `trust_remote_code=True`, unsafe pickle/`torch.load`, droppers in code (multi-line exec calls & trailing comments cannot downgrade active execution/reads; active execution, obfuscation, and credential reads inside `tests/` remain blocking) |
-| Binaries, Archives & Symlinks | By extension **and** magic bytes (PE up to 64 KB stub, ELF, single & Universal Mach-O) incl. disguised files & executables hidden in `.pytest_cache`/`__pycache__`, read-only `.zip`/`.whl` member inspection, `.pyc`/`.pyo` bytecode (local & remote), local & remote git symlinks (`mode 120000`) escaping repo root (`CRITICAL`) |
-| Hugging Face | Accepts `OWNER/REPO` or full Hub URLs, pins fetches to `meta["sha"]`, inspects root & subdirectory `*/config.json` & `*/tokenizer_config.json` (Diffusers/ComfyUI), pickle-only & Keras/HDF5 weights (HIGH) vs. safetensors/gguf alternative (WARN), custom `.py`, `auto_map`, fail-closed `hf_config_uninspected`, `chat_template`/`.jinja` SSTI incl. `|attr()` & subscript hex escapes |
+| Binaries, Archives & Symlinks | By extension **and** magic bytes (PE up to 64 KB stub, ELF, single & Universal Mach-O) incl. disguised files & executables hidden in `.pytest_cache`/`__pycache__`, read-only `.zip`/`.whl`/`.docx`/`.xlsx`/`.pptx`/`.docm`/`.vsix`/`.jar` inspection (Office VBA macros, hidden prompt injection inside `.docx`/`.odt` XML, `.vsix` `package.json`), `.pyc`/`.pyo` bytecode (local & remote), local & remote git symlinks (`mode 120000`) escaping repo root (`CRITICAL`) |
+| Hugging Face, Ollama & GGUF | Accepts `OWNER/REPO` or full Hub URLs, pins fetches to `meta["sha"]`, inspects root & subdirectory `*/config.json`, `*/tokenizer_config.json`, and Ollama `Modelfile`s, pickle-only & Keras/HDF5 weights (HIGH) vs. safetensors/gguf alternative (WARN), custom `.py`, `auto_map`, fail-closed `hf_config_uninspected`, `chat_template`/`.jinja`/`Modelfile` SSTI **and** Agent Takeout prompt-injection/dropper payloads, plus read-only local `.gguf` header `tokenizer.chat_template` inspection |
 
 `--github` fetches high-risk files and hook-referenced local scripts **into memory only** and inspects their contents — nothing is cloned or written to disk. `--hf` reads Hub metadata, small JSON configs, and Jinja templates; weights are never downloaded.
 
@@ -66,7 +66,7 @@ Install from a **pinned release** and verify SHA-256 (don't pipe `main` into a s
 ### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.6.0"
+$ver  = "v3.7.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # change per table
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -85,7 +85,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 ### Linux / macOS
 
 ```bash
-VER=v3.6.0
+VER=v3.7.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # change per table
 mkdir -p "$DST/scripts" && cd "$DST"
