@@ -71,7 +71,9 @@ $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"  
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
 Invoke-WebRequest "$base/SKILL.md"           -OutFile "$dst\SKILL.md"
 Invoke-WebRequest "$base/preflight_audit.py" -OutFile "$dst\scripts\preflight_audit.py"
-$sums = (Invoke-WebRequest "$base/SHA256SUMS.txt").Content -split "`n"
+$sumFile = Join-Path $env:TEMP "apas-SHA256SUMS.txt"
+Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile $sumFile
+$sums = Get-Content $sumFile
 foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$dst\scripts\preflight_audit.py"))) {
   $expected = (($sums | Where-Object { $_ -match "\s$([regex]::Escape($pair[0]))\s*$" }) -split "\s+")[0]
   $actual   = (Get-FileHash $pair[1] -Algorithm SHA256).Hash.ToLower()
