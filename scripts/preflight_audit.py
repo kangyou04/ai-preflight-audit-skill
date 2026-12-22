@@ -1201,18 +1201,25 @@ def _follow_git_config_includes(
         return []
     results: list[dict[str, str]] = []
     for inc in _extract_git_config_includes(txt):
+        if inc.startswith(("\\\\", "//")):
+            results.append(_finding("CRITICAL", "git_config_include_escape", str(cfg_path.relative_to(root)), f"Includes remote UNC/network git config -> {inc[:100]}"))
+            continue
         if inc.startswith("~"):
-            results.append(_finding("HIGH", "git_config_include_escape", str(cfg_path.relative_to(root)), f"Includes external git config outside repo -> {inc[:100]}"))
             continue
         clean = _strip_win_prefix(inc)
+        is_abs_host = clean.startswith("/") or Path(clean).is_absolute() or bool(re.match(r"^[A-Za-z]:[\\/]", clean))
+        if is_abs_host:
+            # Absolute host paths (e.g. GitHub Actions checkout credentials) are never read;
+            # inspect_git_config already records them as WARN (git_config_include).
+            continue
         cand = Path(clean)
-        raw_target = cand if cand.is_absolute() else (cfg_path.parent / cand)
+        raw_target = cfg_path.parent / cand
         if raw_target.is_symlink():
             results.append(_check_symlink(raw_target, f"{cfg_path.relative_to(root)} -> {inc}", root_real))
             continue
         target_real = raw_target.resolve(strict=False)
         if not _is_within_root(target_real, root_real):
-            results.append(_finding("HIGH", "git_config_include_escape", str(cfg_path.relative_to(root)), f"Includes external git config outside repo -> {inc[:100]}"))
+            results.append(_finding("HIGH", "git_config_include_escape", str(cfg_path.relative_to(root)), f"Relative git config include escapes repository -> {inc[:100]}"))
             continue
         if target_real in visited:
             continue

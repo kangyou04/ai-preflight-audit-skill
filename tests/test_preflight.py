@@ -221,20 +221,21 @@ class TestV33RedTeamFixes(unittest.TestCase):
             _write(repo, "inside.txt", "hello\n")
             ext_link = repo / "escape.py"
             int_link = repo / "alias.txt"
+            repo_real = repo.resolve()
             try:
                 os.symlink(outside_secret, ext_link)
                 os.symlink(repo / "inside.txt", int_link)
             except (OSError, NotImplementedError):
                 with mock.patch("os.readlink", return_value=str(outside_secret)):
-                    f_ext = pa._check_symlink(ext_link, "escape.py", repo.resolve())
-                with mock.patch("os.readlink", return_value="\\\\?\\" + str(repo.resolve() / "inside.txt")):
-                    f_int = pa._check_symlink(int_link, "alias.txt", repo.resolve())
+                    f_ext = pa._check_symlink(ext_link, "escape.py", repo_real)
+                with mock.patch("os.readlink", return_value="\\\\?\\" + str(repo_real / "inside.txt")):
+                    f_int = pa._check_symlink(int_link, "alias.txt", repo_real)
                 self.assertEqual((f_ext["category"], f_ext["severity"]), ("symlink_escape", "CRITICAL"))
                 self.assertEqual((f_int["category"], f_int["severity"]), ("symlink_internal", "WARN"))
                 return
 
-            with mock.patch("os.readlink", return_value="\\\\?\\" + str(repo.resolve() / "inside.txt")):
-                f_win = pa._check_symlink(int_link, "alias.txt", repo.resolve())
+            with mock.patch("os.readlink", return_value="\\\\?\\" + str(repo_real / "inside.txt")):
+                f_win = pa._check_symlink(int_link, "alias.txt", repo_real)
             self.assertEqual((f_win["category"], f_win["severity"]), ("symlink_internal", "WARN"))
 
             report = pa.scan_local_path(repo)
@@ -342,6 +343,21 @@ class TestV34RedTeamFixes(unittest.TestCase):
             self.assertGreaterEqual(len(blocking), 5)
             self.assertTrue(any(f["severity"] == "CRITICAL" and "fsmonitor" in f["detail"] for f in blocking))
             self.assertTrue(any(f["severity"] == "CRITICAL" and "git-lfs" in f["detail"] for f in blocking))
+
+        # Absolute CI host includeIf (like actions/checkout) stays WARN, while relative escape / UNC blocks
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, ".git/config", '[includeIf "gitdir:./"]\n\tpath = /home/runner/work/_temp/git-creds.config\n')
+            rep_ci = pa.scan_local_path(root)
+            self.assertEqual(_blocking(rep_ci), [])
+            self.assertIn("git_config_include", _cats(rep_ci, "WARN"))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, ".git/config", "[include]\n\tpath = ../../../outside.cfg\n[include]\n\tpath = //evil.invalid/share/cfg\n")
+            rep_esc = pa.scan_local_path(root)
+            sevs = {f["severity"] for f in rep_esc["findings"] if f["category"] == "git_config_include_escape"}
+            self.assertEqual(sevs, {"HIGH", "CRITICAL"})
 
     def test_remote_github_flood_protection_indirection_symlink_and_oversized(self) -> None:
         meta = {"full_name": "evil/flood", "default_branch": "main"}
