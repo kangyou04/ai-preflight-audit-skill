@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.2)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.3)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -16,26 +16,26 @@
 
 요즘 공격은 소스코드보다 **AI 에이전트가 읽고 자동 실행하는 파일**을 노립니다.
 
-- **AI Hulud 계열 웜:** 저장소를 열기만 해도 실행되는 `.github/setup.js`, `.claude/settings.json` 훅, `.vscode/tasks.json` `folderOpen`, 악성 git 설정·훅
+- **AI Hulud 계열 웜:** 저장소를 열기만 해도 실행되는 `.github/setup.js`, `.claude/settings.json` 훅, `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json` 변조, 악성 git 설정·훅·서브모듈
 - **가짜 스킬(`skills.sh` / `surge.sh`):** 인기 있어 보이는 `SKILL.md`가 사용자나 에이전트에게 정보 탈취 악성코드 설치 명령을 실행하게 유도
-- **숨은 프롬프트 인젝션:** 무료 프롬프트·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
-- **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), `trust_remote_code=True`, `chat_template` Jinja2 SSTI
+- **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
+- **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.2)
+## 점검 범위 (v3.3)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
-| 열기·클론 시 자동 실행 | `.vscode/tasks.json` `folderOpen`, 에이전트 설정 `hooks`, `.devcontainer` `initializeCommand`(호스트에서 실행)와 컨테이너 수명주기 명령, `.github/setup.js`, `.husky/`, 워크플로 |
-| Git | `.git/config`를 INI로 해석(`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, 필터 드라이버, 셸 credential helper, include), 압축파일에 들어 있는 활성 `.git/hooks/*` |
-| 에이전트 지침 파일 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc` — 설치 명령 유도, 웹훅 유출, 제휴·추천인 링크 삽입 |
-| 숨은 유니코드 | BiDi/Tag 제어 문자는 1개만 있어도 경보(Trojan Source), 폭 0 문자는 3개 이상(이모지 연결 문자는 제외) |
+| 열기·클론 시 자동 실행 | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json` (`task.allowAutomaticTasks`, `LD_PRELOAD`·`NODE_OPTIONS`·`PYTHONSTARTUP` 환경변수 주입, 워크스페이스 바이너리 가로채기), 에이전트 설정 `hooks`, `.devcontainer` `initializeCommand`(호스트 실행)와 컨테이너 수명주기 명령, `.github/setup.js`, `.husky/`, 워크플로 |
+| Git & 서브모듈 | `.git/config` INI 해석(`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, 필터 드라이버, 셸 credential helper, include), `.gitmodules`(`update = !명령`, 옵션 인젝션 URL, 경로 이탈), 압축파일 속 활성 `.git/hooks/*` |
+| 에이전트 지침 파일 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — PowerShell/WebClient/축약 `-e`/다중 줄 셸·인터프리터 파이프 드로퍼, 웹훅 유출, 제휴·추천인 링크 삽입 |
+| 숨은 유니코드 | BiDi/Tag 제어 문자 1개라도 즉시 경보(Trojan Source), 폭 0 문자 3개 이상(이모지 연결 문자는 제외) |
 | MCP | `.mcp.json` / `mcp.json`의 셸·다운로더 실행, `npx`/`uvx`, 외부 엔드포인트 |
-| 패키지 | npm `preinstall/install/postinstall/prepare`, URL·git·tarball 의존성, PyPI가 아닌 인덱스, npmjs가 아닌 레지스트리 |
-| 소스코드 | 브라우저 비밀번호·지갑·SSH/AWS 경로, 난독화, `trust_remote_code=True`, 안전하지 않은 pickle/`torch.load`, 코드 속 악성 다운로드 명령 |
-| 실행 파일 | 확장자 **와** 매직 바이트(PE/ELF/Mach-O)로 판별, 이름을 바꿔 숨긴 실행 파일 포함 |
-| Hugging Face | pickle 가중치만 있으면 HIGH, safetensors/gguf 대체본이 있으면 WARN, 커스텀 `.py`, `auto_map`, `chat_template` SSTI |
+| 패키지 & 훅 참조 스크립트 | npm `preinstall/install/postinstall/prepare` (`--github` 원격 모드에서는 설치 훅이 호출하는 저장소 내 로컬 스크립트까지 메모리로 자동 추적 검사), URL·git·tarball 의존성, 비공식 PyPI 인덱스·npm 레지스트리 |
+| 소스코드 & `dist/`·`build/` | 브라우저 비밀번호·지갑·SSH/AWS 접근, 난독화, `trust_remote_code=True`, 안전하지 않은 pickle/`torch.load`, 코드 속 드로퍼 (`tests/` 폴더 안이라도 실제 실행·난독화·자격증명 파일 읽기는 차단 유지) |
+| 실행 파일 & 심볼릭 링크 | 확장자 **와** 매직 바이트(PE/ELF/Mach-O) 위장 실행 파일 판별, 원격 커밋된 `.pyc` 바이트코드, 저장소 밖을 가리키는 심볼릭 링크(`CRITICAL`, 호스트 파일 열람 없이 즉시 차단) |
+| Hugging Face | pickle 및 Keras/HDF5(`.keras/.h5`) 단독 가중치(HIGH) vs safetensors/gguf 대체본 존재(WARN), 커스텀 `.py`, `config.json`·프로세서 설정의 `auto_map`, `chat_template`·단독 `.jinja` SSTI |
 
-`--github`는 위험도가 높은 파일(tasks, MCP, devcontainer, 에이전트 설정·지침, `package.json`, 워크플로, README)을 **메모리로만** 받아 내용까지 확인합니다. 클론하거나 디스크에 저장하지 않습니다. `--hf`는 Hub 메타데이터와 작은 JSON 설정만 읽고 가중치는 받지 않습니다.
+`--github`는 위험 파일과 설치 훅이 호출하는 로컬 스크립트를 **메모리로만** 받아 내용까지 확인하며 클론하거나 디스크에 저장하지 않습니다. `--hf`는 Hub 메타데이터와 작은 JSON·Jinja 템플릿만 읽고 가중치는 받지 않습니다.
 
 ## 사용법
 
@@ -65,7 +65,7 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 ### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.2.0"
+$ver  = "v3.3.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -84,7 +84,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 ### Linux / macOS
 
 ```bash
-VER=v3.2.0
+VER=v3.3.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -105,7 +105,7 @@ mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
 python -m unittest discover -s tests -v
 ```
 
-푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다. 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 29개 단위·회귀 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
 
 ## 한계
 

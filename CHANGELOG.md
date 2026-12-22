@@ -1,5 +1,21 @@
 # Changelog
 
+## v3.3.0 — 2026-12-22
+
+### Security fixes (second cross-model red-team pass — 14 bypasses closed)
+- **PowerShell & shell dropper evasion fixes:** detects `Net.WebClient` / `DownloadString` cradles, pipe-less `iex (...)` subexpressions (`iex (iwr -useb ...)`), short PowerShell encoded flags (`-e`, `-en`, `-enc`, `-enco*`, `/enc`) and `pwsh`, multi-line backslash-continued `curl`/`wget` pipes, pipes to `python`/`python3`/`node`/`perl`/`ruby`, and `base64 -d | sh`.
+- **Closed `tests/` downgrade bypass:** active execution (`os.system`/`subprocess`/`eval`/`exec`), obfuscation (`eval(Buffer.from...)`), and active credential-file reads inside `tests/` or `test_*` files are no longer downgraded to `WARN`, while inert string fixtures remain `WARN`.
+- **Closed `dist/` & `build/` blind spot:** removed `dist` and `build` from `SKIP_DIRS` so pre-built binaries and obfuscated bundles shipped inside untrusted repos or ZIPs are scanned.
+- **Remote `--github` hook-script chasing & slash-branch fix:** `--github` now automatically fetches and inspects repo-local scripts invoked by `package.json` lifecycle hooks, `.vscode/tasks.json`, `.devcontainer`, and agent hooks in memory, flags committed `.pyc`/`.pyo` bytecode, and preserves `/` in multi-segment default branch names (`release/v1`).
+- **Copilot `.github/instructions/*.md` & `.github/prompts/*.md` classification fix:** treated as `agent_instruction` instead of `doc`, preventing `CRITICAL` prompt injections from being downgraded to `WARN`.
+- **`.vscode/settings.json` & `.gitmodules` structural inspection:** flags `task.allowAutomaticTasks: "on"`, `terminal.integrated.env.*` code-injection variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `NODE_OPTIONS`, `PYTHONSTARTUP`, `BASH_ENV`), workspace binary hijacks, and `.gitmodules` `update = !...` command execution, option-injection URLs, and path traversal.
+- **Symlink boundary protection:** `scan_local_path` inspects symlinks via `os.readlink` before opening any file or directory, flagging symlinks pointing outside the target root as `CRITICAL` (`symlink_escape`) without reading host files.
+- **Hugging Face coverage expansion:** inspects standalone `chat_template.jinja` / `chat_template.json` for Jinja2 SSTI, `preprocessor_config.json` / `processor_config.json` for `auto_map`, and `.keras` / `.h5` weights for Keras `Lambda` arbitrary code execution risk (CVE-2024-3660).
+
+### False-positive & CI supply-chain improvements
+- Standalone `FromBase64String` used purely for UTF-8 text decoding (without `iex` / `Invoke-Expression` / `Assembly::Load` / `Start-Process`) no longer causes false `HIGH` blocks.
+- All GitHub Actions in `security-scan.yml` and `release.yml` are now pinned to immutable 40-character commit SHAs on native Node 24 versions, with `concurrency` cancellation enabled to prevent `macos-latest` runner queue buildup.
+
 ## v3.2.0 — 2026-12-22
 
 ### Security fixes (detection bypasses found in internal red-team review)
