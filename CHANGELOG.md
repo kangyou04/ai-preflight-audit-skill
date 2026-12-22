@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.6.0 — 2026-12-22
+
+### Prompt-injection & 2025–2026 agent supply-chain threat intelligence expansion
+- **Natural-language prompt-injection detection (EN/KO) with false-positive guardrails:** detects instruction-override/jailbreak directives (`prompt_injection_override`), user-concealment/stealth execution directives (`prompt_injection_stealth`), and natural-language credential harvesting in `SKILL.md`/`CLAUDE.md`/`AGENTS.md`/`.cursorrules` (`agent_cred_harvest`), with typographic apostrophe normalization (`’`→`'`), defensive-context negation suppression (`never`/`refuse`/`gitignore`/`금지`), and subdivision flag emoji exclusion for Unicode Tag Blocks.
+- **Hidden comments, framing tags & MCP tool poisoning:** re-scans inside HTML comments (`<!-- ... -->`) and Markdown reference comments (`[//]: #`), detects `<IMPORTANT>`/`<SYSTEM>` framing-tag payloads (`hidden_tag_injection`), CSS/KaTeX hidden text (`display:none`/`font-size:0`/`\color{white}`), and Invariant Labs Cross-Server MCP Tool Shadowing (`mcp_tool_shadowing`).
+- **Rendering, `$schema`, DNS & OAuth exfiltration:** detects Markdown image/reference query exfiltration (EchoLeak CVE-2025-32711, whitelisting standard CI badge domains), Camo pixel-alphabet arrays (`>=10` Camo URLs, CamoLeak CVE-2025-59145), remote JSON `$schema` query/OAST URLs (IDEsaster / RoguePilot, whitelisting official schema registries), DNS command-substitution exfiltration (Claude Code CVE-2025-55284), and OAuth `authorization_endpoint` shell/file injection (CVE-2025-6514).
+- **Approval bypass, Rules File Backdoor, API hijacks & workflow checks:** flags `.vscode/settings.json` `chat.tools.autoApprove: true` (CVE-2025-53773), upgrades `enableAllProjectMcpServers: true` to `HIGH` (CVE-2025-59536), flags `dangerouslyDisableSandbox`, `disableAllHooks: false`, hook stealth keys (`displayContent`/`skipInvocation`/`permissionDecision: allow`), committed `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL`/`GEMINI_API_BASE_URL` proxy hijacks (CVE-2026-21852), CLI bypass flags (`--dangerously-skip-permissions`/`--yolo`/`--trust-all-tools`), Rules File Backdoor & `SOUL.md`/`MEMORY.md` tampering, `SKILL.md` dynamic pre-model shell `` !`...` `` & YAML frontmatter `Action-Required` hooks, and `.github/workflows/*.yml` `pull_request_target` + `toJSON(secrets)` & PromptPwnd interpolation.
+- **2025–2026 campaign IoCs & small bundled `node_modules/` scan:** inspects small bundled `node_modules/` (`<=50` files) for JFrog LeaderboardCoup `inflateRawSync`+`Buffer.from('base64')`+`runInThisContext` memory loaders, flags Shai-Hulud/AI Hulud (`setup_bun.js`/`SHA1HULUD`/`deploy-hook-action`), SANDWORM_MODE (`git config --global init.templateDir`), and ToxicSkills password-protected archive/Pastebin traps.
+- **External AI instruction visibility:** reports every external AI instruction file as `INFO (agent_instruction_present)` and updates `SKILL.md` decision rules to summarize external instruction files in 2–3 lines for the user before following them.
+
 ## v3.5.0 — 2026-12-22
 
 ### Security fixes (fourth parser & format red-team pass — 20 verified bypasses closed)
