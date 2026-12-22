@@ -225,15 +225,17 @@ class TestV33RedTeamFixes(unittest.TestCase):
                 os.symlink(outside_secret, ext_link)
                 os.symlink(repo / "inside.txt", int_link)
             except (OSError, NotImplementedError):
-                # Windows non-admin fallback: verify _check_symlink via mock.patch('os.readlink')
-                f_ext = pa._check_symlink(ext_link, "escape.py", repo.resolve()) if False else None
                 with mock.patch("os.readlink", return_value=str(outside_secret)):
                     f_ext = pa._check_symlink(ext_link, "escape.py", repo.resolve())
-                with mock.patch("os.readlink", return_value="inside.txt"):
+                with mock.patch("os.readlink", return_value="\\\\?\\" + str(repo.resolve() / "inside.txt")):
                     f_int = pa._check_symlink(int_link, "alias.txt", repo.resolve())
                 self.assertEqual((f_ext["category"], f_ext["severity"]), ("symlink_escape", "CRITICAL"))
                 self.assertEqual((f_int["category"], f_int["severity"]), ("symlink_internal", "WARN"))
                 return
+
+            with mock.patch("os.readlink", return_value="\\\\?\\" + str(repo.resolve() / "inside.txt")):
+                f_win = pa._check_symlink(int_link, "alias.txt", repo.resolve())
+            self.assertEqual((f_win["category"], f_win["severity"]), ("symlink_internal", "WARN"))
 
             report = pa.scan_local_path(repo)
             found = {(f["path"], f["category"], f["severity"]) for f in report["findings"]}
