@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.3)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.4)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -21,19 +21,20 @@
 - **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
 - **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.3)
+## 점검 범위 (v3.4)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
-| 열기·클론 시 자동 실행 | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json` (`task.allowAutomaticTasks`, `LD_PRELOAD`·`NODE_OPTIONS`·`PYTHONSTARTUP` 환경변수 주입, 워크스페이스 바이너리 가로채기), 에이전트 설정 `hooks`, `.devcontainer` `initializeCommand`(호스트 실행)와 컨테이너 수명주기 명령, `.github/setup.js`, `.husky/`, 워크플로 |
-| Git & 서브모듈 | `.git/config` INI 해석(`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, 필터 드라이버, 셸 credential helper, include), `.gitmodules`(`update = !명령`, 옵션 인젝션 URL, 경로 이탈), 압축파일 속 활성 `.git/hooks/*` |
-| 에이전트 지침 파일 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — PowerShell/WebClient/축약 `-e`/다중 줄 셸·인터프리터 파이프 드로퍼, 웹훅 유출, 제휴·추천인 링크 삽입 |
+| 인코딩 & Fail-closed | UTF-8 BOM·UTF-16LE/BE·UTF-32 자동 디코딩, 텍스트/설정 내 NUL 바이트·손상된 고위험 JSON/TOML·용량 초과 고위험 설정(로컬 앞뒤 슬라이스 스캔)·원격 미조회 고위험 파일을 조용히 통과시키지 않고 차단 |
+| 열기·클론 시 자동 실행 | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json`(`task.allowAutomaticTasks`, `terminal.integrated.env.*`/`profiles.*`, `git.path`·사전 포함된 `.venv` 바이너리 가로채기), `.vscode/launch.json`, 에이전트 `hooks`, `.devcontainer` `initializeCommand`(호스트 실행)·수명주기/env, `.envrc`(direnv), `.github/setup.js`, `.husky/`, 워크플로 |
+| Git & 서브모듈 | `.git/config` INI 해석(`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, 위험 `pager`/`editor`/`askpass`, 셸 alias, `diff.command`/`merge.driver`, 엄격한 `git-lfs` 검증, 셸 credential helper, 저장소 내 `[include]` 재귀 추적), `.gitmodules`(`update = !명령`, 옵션 인젝션 URL, 경로 이탈), 압축파일 속 활성 `.git/hooks/*` |
+| 에이전트 지침 파일 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — 단/다중 줄 파이프·2단계 다운로드 후 실행·PowerShell 백틱/WebClient/축약 `-e`·인라인 Python/Node 원격 실행, 웹훅 유출, 제휴·추천인 링크 삽입 |
 | 숨은 유니코드 | BiDi/Tag 제어 문자 1개라도 즉시 경보(Trojan Source), 폭 0 문자 3개 이상(이모지 연결 문자는 제외) |
-| MCP | `.mcp.json` / `mcp.json`의 셸·다운로더 실행, `npx`/`uvx`, 외부 엔드포인트 |
-| 패키지 & 훅 참조 스크립트 | npm `preinstall/install/postinstall/prepare` (`--github` 원격 모드에서는 설치 훅이 호출하는 저장소 내 로컬 스크립트까지 메모리로 자동 추적 검사), URL·git·tarball 의존성, 비공식 PyPI 인덱스·npm 레지스트리 |
-| 소스코드 & `dist/`·`build/` | 브라우저 비밀번호·지갑·SSH/AWS 접근, 난독화, `trust_remote_code=True`, 안전하지 않은 pickle/`torch.load`, 코드 속 드로퍼 (`tests/` 폴더 안이라도 실제 실행·난독화·자격증명 파일 읽기는 차단 유지) |
-| 실행 파일 & 심볼릭 링크 | 확장자 **와** 매직 바이트(PE/ELF/Mach-O) 위장 실행 파일 판별, 원격 커밋된 `.pyc` 바이트코드, 저장소 밖을 가리키는 심볼릭 링크(`CRITICAL`, 호스트 파일 열람 없이 즉시 차단) |
-| Hugging Face | pickle 및 Keras/HDF5(`.keras/.h5`) 단독 가중치(HIGH) vs safetensors/gguf 대체본 존재(WARN), 커스텀 `.py`, `config.json`·프로세서 설정의 `auto_map`, `chat_template`·단독 `.jinja` SSTI |
+| MCP & Codex | `.mcp.json` / `mcp.json`과 `.codex/config.toml`의 셸·다운로더 실행, `npx`/`uvx`, 위험 `env` 주입(`LD_PRELOAD`/`NODE_OPTIONS`/`PYTHONSTARTUP`/레지스트리 변조), 외부 엔드포인트 |
+| 패키지 & 훅 참조 스크립트 | npm `preinstall/install/postinstall/prepare`(`--github` 라운드로빈 공정 큐 + `npm run` 간접 참조·확장자 생략 로컬 스크립트 메모리 추적), `pyproject.toml` 로컬 `backend-path`·URL 의존성, `requirements.txt` 비공식 인덱스, 비공식 `.npmrc` 레지스트리, 사전 포함된 `node_modules`/`.venv` 경고 |
+| 소스코드 & `dist/`·`build/` | 브라우저·지갑·SSH/AWS·GitHub CLI·kube·Docker·npmrc·에이전트 자격증명 접근, 난독화, `trust_remote_code=True`, 안전하지 않은 pickle/`torch.load`, 코드 속 드로퍼(줄 끝 주석으로 활성 실행·읽기 강등 불가; `tests/` 내 활성 실행·난독화·자격증명 읽기는 차단 유지) |
+| 실행 파일 & 심볼릭 링크 | 확장자 **와** 매직 바이트(PE/ELF/Mach-O) 위장 실행 파일 판별, 로컬·원격 `.pyc`/`.pyo` 바이트코드, 로컬 심볼릭 링크 및 원격 Git 심볼릭 링크(`mode 120000`) 저장소 이탈 차단(`CRITICAL`) |
+| Hugging Face | `OWNER/REPO` 및 전체 Hub URL 지원, `meta["sha"]` 커밋 고정 조회, pickle 및 Keras/HDF5(`.keras/.h5`) 단독 가중치(HIGH) vs safetensors/gguf 대체본 존재(WARN), 커스텀 `.py`, `config.json`·프로세서 설정 `auto_map`, 설정 조회 실패 시 `hf_config_uninspected` 차단, `chat_template`/`.jinja` SSTI(`|attr()` 우회 포함) |
 
 `--github`는 위험 파일과 설치 훅이 호출하는 로컬 스크립트를 **메모리로만** 받아 내용까지 확인하며 클론하거나 디스크에 저장하지 않습니다. `--hf`는 Hub 메타데이터와 작은 JSON·Jinja 템플릿만 읽고 가중치는 받지 않습니다.
 
@@ -65,7 +66,7 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 ### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.3.0"
+$ver  = "v3.4.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -84,7 +85,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 ### Linux / macOS
 
 ```bash
-VER=v3.3.0
+VER=v3.4.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -105,7 +106,7 @@ mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
 python -m unittest discover -s tests -v
 ```
 
-푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 29개 단위·회귀 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 40개 단위·회귀 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
 
 ## 한계
 

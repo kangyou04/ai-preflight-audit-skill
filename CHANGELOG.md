@@ -1,5 +1,17 @@
 # Changelog
 
+## v3.4.0 — 2026-12-22
+
+### Security fixes (third adversarial red-team pass — 30 verified bypasses closed)
+- **UTF-8 BOM, UTF-16LE/BE & NUL-byte parser evasion fixes:** added a unified byte decoder (`_decode_text_bytes`) for both local and remote files so UTF-8 BOM no longer breaks `json.loads()` across `package.json`, `.mcp.json`, `.claude/settings.json`, `.vscode/*`, and Hugging Face configs, and UTF-16LE/BE files (`SKILL.md`, `.vscode/tasks.json`, `.ps1`) or NUL-byte-injected text/code files are no longer silently skipped (`nul_byte_in_text` `HIGH` + content scan).
+- **Fail-closed config & size handling:** malformed high-risk JSON/TOML files now emit `HIGH` (`malformed_config`) alongside fallback text pattern checks; oversized high-risk files (>500 KB remote, >2 MB local) emit `HIGH` (`oversized_high_risk`, with local head+tail slice scanning) instead of `INFO`.
+- **Closed `PATTERN_DEF_LINE` trailing-comment downgrade bypass:** inline comments (`# ...`, `// ...`) are stripped outside string literals before signature-definition heuristics, and active execution (`EXEC_SINK_PAT`) / credential-read (`READ_SINK_PAT`) checks take precedence over `pattern_definition` downgrades.
+- **`.git/config` hardening:** recursively follows repo-local `[include]`/`[includeIf]` files (and flags external/escaped includes as `HIGH`), tightens `git-lfs` filter exemption to block chained shell commands (`;`, `&&`, `|`), and flags shell `[alias]` (`!...`), `[diff] command`, `[merge] driver`, and shell-executing `core.pager`/`editor`/`askpass`.
+- **Remote `--github` queue fairness, hook indirection & symlink checks:** uses round-robin category scheduling so flooding 40 benign files in one directory cannot starve `.vscode/tasks.json` or `SKILL.md` (with fail-closed `HIGH` `uninspected_high_risk`), resolves `npm run` script indirection and extensionless Node/index paths (`.js`/`.cjs`/`.mjs`/`/index.js`), and inspects remote git symlinks (`mode == "120000"`) for repository escapes (`CRITICAL`).
+- **Expanded modern AI/IDE/build & developer-credential coverage:** added structural parsers for `.codex/config.toml` (Python 3.10+ compatible), `.mcp.json` & `.claude/settings.json` `env` injection, `.vscode/settings.json` (`git.path`, `terminal.integrated.profiles.*`, and pre-shipped `.venv` binary verification), `.vscode/launch.json`, `.envrc` (direnv), and `pyproject.toml` (`backend-path` & URL dependencies); unified local `.pyc`/`.pyo` detection and added `skipped_dep_dir` warnings for pre-populated `node_modules`/`.venv`.
+- **Two-step droppers, PowerShell backticks & developer token paths:** detects two-step `curl`/`wget -o ... && sh`/`python`/`node` and `iwr -Uri ... -OutFile ...; .\...`, inline `python -c` / `node -e` fetch-and-exec cradles, PowerShell intra-word backtick escapes (``i`rm | i`ex``), and reads of `~/.config/gh/hosts.yml`, `~/.kube/config`, `~/.docker/config.json`, `~/.npmrc`, `~/.git-credentials`, `~/.claude`, and `~/.codex` credentials.
+- **Hugging Face hardening:** accepts full `huggingface.co` URLs (auto-detecting `datasets`/`spaces`), pins fetches to `meta["sha"]`, fails closed (`hf_config_uninspected`) if `config.json` or `tokenizer_config.json` cannot be fetched/parsed, and detects Jinja2 `|attr()` reflection SSTI without false-positiving on legitimate `namespace()` templates.
+
 ## v3.3.0 — 2026-12-22
 
 ### Security fixes (second cross-model red-team pass — 14 bypasses closed)
