@@ -14,19 +14,30 @@ permissions:
 
 jobs:
   unit-tests:
-    name: Unit Tests (Python 3.12)
-    runs-on: ubuntu-latest
+    name: Unit Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.12"]
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+
+      - name: Self-audit this repository
+        run: python scripts/preflight_audit.py --path .
 
   security-scan:
     name: Trivy Security & Secret Scan

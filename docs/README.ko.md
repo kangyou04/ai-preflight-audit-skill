@@ -1,104 +1,117 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.1)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.2)
 
-**AI 코딩 에이전트 전용 사전 보안 감사 스킬 (`SKILL.md` + 외부 패키지 0개 Python CLI · Windows / macOS / Linux 공통)**  
-외부 GitHub 저장소·ZIP·`SKILL.md`·`.devcontainer`·`.mcp.json`·프롬프트·Hugging Face 모델을 **클론·다운로드·설치·IDE 오픈하기 전에** 먼저 읽기 전용으로 점검해 줍니다.
+[![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
 
-> **언어:** [English](../README.md) | **한국어**  
-> **함께 쓰면 좋은 Windows 앱:** AI를 거치지 않고 크롬·웨일·엣지에서 **직접 받은 파일(`Downloads` 폴더) 실시간 스캔**, 숨김 카나리 미끼, USB 반출 제어, 마이크·카메라 감시까지 필요하시면 **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)**를 함께 사용해 보세요.
+**AI 코딩 에이전트용 읽기 전용 사전 보안 점검 도구**입니다. `SKILL.md` 하나와 외부 패키지가 필요 없는 Python CLI로 구성되어 있고, 에이전트가 **GitHub 저장소 · ZIP · 남이 만든 스킬/MCP 설정 · 프롬프트 파일 · Hugging Face 모델**을 클론하거나 설치하거나 열기 **전에** 먼저 확인합니다.
 
----
+**Windows · Linux · macOS**에서 동작하며(Python 3.10+ 표준 라이브러리만 사용) **Antigravity · Claude Code · Codex · Cursor · Gemini CLI**에서 쓸 수 있습니다.
 
-## 왜 만들었나요?
-
-최근 공급망 공격은 소스코드뿐만 아니라 **AI 에이전트 설정, 무료 프롬프트, AI 모델 파일**을 직접 노립니다.
-- **AI Hulud 웜:** 저장소를 열기만 해도 자동 실행되는 `.github/setup.js`, `.claude/settings.json`(`SessionStart`), `.cursor/rules`, `.vscode/tasks.json`(`folderOpen`)
-- **`skills.sh` / `surge.sh` 가짜 스킬:** 인기 순위를 조작해 `SKILL.md` 내부의 필수 셋업 스크립트(`irm | iex`, `curl | bash`, 인코딩 PowerShell) 실행을 유도하는 인포스틸러
-- **은닉 프롬프트 인젝션:** 무료 PDF·`README.md`·`SKILL.md` 안에 숨긴 비가시 유니코드(`Zero-Width`/`BiDi`/`Tag Block`), 무단 제휴·추천인 코드 강제 삽입, Discord/Telegram 웹훅 유출
-- **Hugging Face 모델 위협:** Pickle 역직렬화 RCE(`.pt`/`.pth`/`.ckpt`/`.bin`/`.pkl`), `trust_remote_code=True`(`auto_map` + 커스텀 `.py`), `chat_template` Jinja2 SSTI
+> **언어:** [English](../README.md) | **한국어**
+> **함께 쓰면 좋은 Windows 앱:** 브라우저로 직접 받은 파일 실시간 검사, USB 반출 제어, 숨김 미끼 파일이 필요하면 **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)**를 보세요.
 
 ---
 
-## 주요 점검 범위 (v3)
+## 왜 만들었나
 
-1. **0단계 — Zero-Byte 원격 사전 조회:** 내 PC에 1바이트도 받기 전에 `gh api`로 파일 트리와 메타데이터를 확인하고, 안전 클론 옵션(`-c core.hooksPath=/dev/null -c core.fsmonitor=false`)을 사용합니다.
-2. **1~2단계 — 훅 · MCP · AI 지침 · 바이너리 점검:** `.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.codex/`, `.agents/`, `.windsurf/`, `.mcp.json`, `.vscode/tasks.json`, `.git/config`, `.npmrc`, `.envrc`, `.husky/`, `SKILL.md`/`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`README.md`, 비가시 유니코드, 동봉 실행 파일(`.exe`/`.dll`/`.msi`/`.scr`/`.lnk`/`.vbs`) 점검
-3. **2.5단계 — 전체 소스코드 스틸러/난독화 & 비공식 의존성:** `.py`/`.js`/`.ts`/`.ps1`/`.sh` 내 브라우저·지갑·SSH/AWS 탈취 경로, 난독화(`eval(Buffer.from`, `exec(compile`, `chr()` 연쇄, `\x` 다중 이스케이프), `package.json`/`requirements.txt`의 비공식 외부 URL 의존성 탐지
-4. **2.6단계 — 진입점 원문 리뷰 & 안전 설치:** 메인 진입 파일 원문 확인, 신뢰 미검증 Node 프로젝트는 **`npm install --ignore-scripts`** 강제, 불확실한 실행 파일은 **Windows Sandbox** 격리 실행 안내
-5. **4단계 — Hugging Face 사전 점검 (`HF 0단계`):** 가중치 다운로드 전 Hub API 메타데이터만 조회해 Pickle 위험 포맷(`.safetensors`/`.gguf` 최우선), 커스텀 `.py`, `auto_map`, `chat_template` SSTI 여부 확인
+요즘 공격은 소스코드보다 **AI 에이전트가 읽고 자동 실행하는 파일**을 노립니다.
 
----
+- **AI Hulud 계열 웜:** 저장소를 열기만 해도 실행되는 `.github/setup.js`, `.claude/settings.json` 훅, `.vscode/tasks.json` `folderOpen`, 악성 git 설정·훅
+- **가짜 스킬(`skills.sh` / `surge.sh`):** 인기 있어 보이는 `SKILL.md`가 사용자나 에이전트에게 정보 탈취 악성코드 설치 명령을 실행하게 유도
+- **숨은 프롬프트 인젝션:** 무료 프롬프트·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
+- **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), `trust_remote_code=True`, `chat_template` Jinja2 SSTI
 
-## 한 줄 CLI 실행 (v3.1 · Python 3.10+ 표준 라이브러리 전용)
+## 점검 범위 (v3.2)
 
-종료 코드: `0` = 안전(통과) / `2` = 위험 항목 발견(즉시 중단) / `1` = 오류.
+| 영역 | 점검 내용 |
+| :--- | :--- |
+| 열기·클론 시 자동 실행 | `.vscode/tasks.json` `folderOpen`, 에이전트 설정 `hooks`, `.devcontainer` `initializeCommand`(호스트에서 실행)와 컨테이너 수명주기 명령, `.github/setup.js`, `.husky/`, 워크플로 |
+| Git | `.git/config`를 INI로 해석(`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, 필터 드라이버, 셸 credential helper, include), 압축파일에 들어 있는 활성 `.git/hooks/*` |
+| 에이전트 지침 파일 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc` — 설치 명령 유도, 웹훅 유출, 제휴·추천인 링크 삽입 |
+| 숨은 유니코드 | BiDi/Tag 제어 문자는 1개만 있어도 경보(Trojan Source), 폭 0 문자는 3개 이상(이모지 연결 문자는 제외) |
+| MCP | `.mcp.json` / `mcp.json`의 셸·다운로더 실행, `npx`/`uvx`, 외부 엔드포인트 |
+| 패키지 | npm `preinstall/install/postinstall/prepare`, URL·git·tarball 의존성, PyPI가 아닌 인덱스, npmjs가 아닌 레지스트리 |
+| 소스코드 | 브라우저 비밀번호·지갑·SSH/AWS 경로, 난독화, `trust_remote_code=True`, 안전하지 않은 pickle/`torch.load`, 코드 속 악성 다운로드 명령 |
+| 실행 파일 | 확장자 **와** 매직 바이트(PE/ELF/Mach-O)로 판별, 이름을 바꿔 숨긴 실행 파일 포함 |
+| Hugging Face | pickle 가중치만 있으면 HIGH, safetensors/gguf 대체본이 있으면 WARN, 커스텀 `.py`, `auto_map`, `chat_template` SSTI |
+
+`--github`는 위험도가 높은 파일(tasks, MCP, devcontainer, 에이전트 설정·지침, `package.json`, 워크플로, README)을 **메모리로만** 받아 내용까지 확인합니다. 클론하거나 디스크에 저장하지 않습니다. `--hf`는 Hub 메타데이터와 작은 JSON 설정만 읽고 가중치는 받지 않습니다.
+
+## 사용법
 
 ```bash
-# 1) GitHub 저장소 클론 전 Zero-Byte 원격 파일 트리 점검
-python scripts/preflight_audit.py --github OWNER/REPO
-
-# 2) Hugging Face 모델 다운로드 전 Zero-Byte 점검 (Pickle / auto_map / chat_template SSTI)
-python scripts/preflight_audit.py --hf OWNER/REPO --hf-kind models
-
-# 3) 로컬 폴더 읽기 전용 전수 감사 (.github, .devcontainer, .mcp.json, 훅, 문서, 소스코드, 의존성)
-python scripts/preflight_audit.py --path ./some-repo
-
-# CI/CD 연동용 JSON 출력 시 --json 추가
+python scripts/preflight_audit.py --github OWNER/REPO          # GitHub 원격 점검
+python scripts/preflight_audit.py --hf OWNER/REPO               # Hugging Face 점검
+python scripts/preflight_audit.py --path ./some-repo            # 로컬 폴더 / 압축 푼 ZIP
+# 옵션: --fail-on WARN|HIGH|CRITICAL (기본 HIGH)  --json  --max-remote-files N  --version
 ```
 
-## 단위 테스트 실행
+Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차단할 항목 발견, `1` 오류.
+
+심각도: `CRITICAL` 알려진 공격 방식 · `HIGH` 위험성이 커서 진행 전 확인 필요 · `WARN` 눈여겨볼 항목이지만 대개 정상(문서 속 패턴 설명, `npx` MCP 등) · `INFO` 참고용
+
+## 설치
+
+**버전을 고정한 릴리스에서 받고 SHA-256을 확인**하세요. `main` 브랜치를 바로 셸로 실행하는 방식은 이 도구가 경고하는 바로 그 패턴입니다.
+
+| AI 도구 | 스킬 폴더 (`<SKILL_DIR>`) |
+| :--- | :--- |
+| Antigravity | `~/.gemini/config/skills/external-repo-preflight-audit/` |
+| Claude Code | `~/.claude/skills/external-repo-preflight-audit/` |
+| Codex | `~/.codex/skills/external-repo-preflight-audit/` |
+| Gemini CLI | `~/.gemini/skills/external-repo-preflight-audit/` |
+| Cursor | 규칙은 `.mdc` 파일이어야 합니다. `SKILL.md`를 `<프로젝트>/.cursor/rules/external-repo-preflight-audit.mdc`로 복사하고 frontmatter에 `alwaysApply: false`를 추가한 뒤, 스크립트는 고정 경로(예: `~/.cursor/skills/external-repo-preflight-audit/scripts/`)에 두세요 |
+
+### Windows (PowerShell)
+
+```powershell
+$ver  = "v3.2.0"
+$base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
+$dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
+New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
+Invoke-WebRequest "$base/SKILL.md"           -OutFile "$dst\SKILL.md"
+Invoke-WebRequest "$base/preflight_audit.py" -OutFile "$dst\scripts\preflight_audit.py"
+$sums = (Invoke-WebRequest "$base/SHA256SUMS.txt").Content -split "`n"
+foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$dst\scripts\preflight_audit.py"))) {
+  $expected = (($sums | Where-Object { $_ -match "\s$([regex]::Escape($pair[0]))\s*$" }) -split "\s+")[0]
+  $actual   = (Get-FileHash $pair[1] -Algorithm SHA256).Hash.ToLower()
+  if ($actual -ne $expected) { throw "SHA256 불일치: $($pair[0])" } else { "OK  $($pair[0])" }
+}
+```
+
+### Linux / macOS
+
+```bash
+VER=v3.2.0
+BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
+DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
+mkdir -p "$DST/scripts" && cd "$DST"
+curl -fsSLO "$BASE/SKILL.md" && curl -fsSLO "$BASE/preflight_audit.py" && curl -fsSLO "$BASE/SHA256SUMS.txt"
+grep -E ' (SKILL\.md|preflight_audit\.py)$' SHA256SUMS.txt | sha256sum -c -   # macOS: shasum -a 256 -c -
+mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
+```
+
+체크섬 파일도 같은 릴리스에서 받기 때문에, 전송 중 손상·변조는 막지만 저장소 자체가 털린 경우까지 막지는 못합니다. 더 확실히 하고 싶다면 `SKILL.md`와 스크립트를 직접 읽어 보세요. 둘 다 짧고 외부 의존성이 없습니다.
+
+### 사용 예시
+
+> "이 저장소(`https://github.com/owner/repo`)나 Hugging Face 모델 받기 전에 `external-repo-preflight-audit`부터 돌려 줘. 차단되면 바로 멈추고 알려 줘."
+
+## 테스트 · CI
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-## 설치 방법 (`SKILL.md` 파일 하나만 복사)
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다. 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
 
-별도 설치 프로그램이나 외부 패키지가 전혀 필요 없습니다. 아래 경로에 [SKILL.md](../SKILL.md) 파일 하나만 넣으면 됩니다.
+## 한계
 
-| 사용 중인 AI 도구 | 복사할 경로 |
-| :--- | :--- |
-| **Antigravity** | `~/.gemini/config/skills/external-repo-preflight-audit/SKILL.md` |
-| **Codex** | `~/.codex/skills/external-repo-preflight-audit/SKILL.md` |
-| **Claude Code** | `~/.claude/skills/external-repo-preflight-audit/SKILL.md` |
-| **Cursor** | `<프로젝트 폴더>/.cursor/rules/external-repo-preflight-audit.md` |
-| **Gemini CLI** | `~/.gemini/skills/external-repo-preflight-audit/SKILL.md` |
+- 패턴과 구조로 판단하는 사전 점검이며 **백신이나 샌드박스가 아닙니다.** 새로운 난독화, 평범한 코드 깊숙이 숨긴 로직, 하위 의존성 감염, 제로데이는 놓칠 수 있습니다.
+- 에이전트가 호출할 때만 작동합니다. 브라우저로 직접 받은 파일은 별도 보호가 필요합니다(OS 백신, Windows라면 [PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)).
+- 패턴 검사라 오탐이 일부 있습니다. `WARN`은 자동 차단용이 아니라 사람이 확인하라는 표시입니다.
 
-### Windows PowerShell 한 줄 설치 (Antigravity 기준)
+## 보안 제보 · 라이선스
 
-```powershell
-# Codex/Claude Code는 위 표의 경로로 $dst 만 바꿔서 실행하세요
-$dst = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"
-New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
-Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -OutFile "$dst\SKILL.md"
-Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -OutFile "$dst\scripts\preflight_audit.py"
-```
-
-### Linux / macOS 한 줄 설치 (bash / zsh)
-
-```bash
-# Codex: ~/.codex/skills/... | Claude Code: ~/.claude/skills/...
-DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"
-mkdir -p "$DST/scripts"
-curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -o "$DST/SKILL.md"
-curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -o "$DST/scripts/preflight_audit.py"
-# 실행 예시 (python3 사용):
-python3 "$DST/scripts/preflight_audit.py" --hf openai-community/gpt2
-```
-
-### 사용 예시
-
-> *"이 저장소(`https://github.com/owner/repo`) 다운받아 설치하기 전에 `external-repo-preflight-audit` 스킬부터 실행해 줘. 이상한 게 있으면 즉시 멈추고 보고해."*
-
----
-
-## 솔직한 한계
-
-- AI 에이전트가 외부 저장소·모델을 받기 전 걸러주는 사전 방어선이며, **모든 신종 악성코드나 난독화를 100% 차단하지는 못합니다.**
-- **AI 에이전트를 통해 받을 때만** 작동합니다. 크롬·웨일·엣지에서 직접 받는 파일은 **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)**(`Downloads` 실시간 스캔)와 **Windows Defender**를 함께 사용하세요.
-
----
-
-## 보안 검증 & 라이선스
-
-- `main` 푸시마다 **Aqua Security Trivy** (`vuln, secret, misconfig`) 자동 스캔 통과 검증
-- **라이선스:** 개인·소상공인·기업 내부 사용 **100% 무료**, 무단 재판매·유료 번들 수익화 금지 ([LICENSE](../LICENSE))
+- 우회 방법을 찾으셨다면 [SECURITY.md](../SECURITY.md)를 참고해 주세요. 변경 내역: [CHANGELOG.md](../CHANGELOG.md)
+- **MIT 라이선스** — 상업적 이용을 포함해 누구나 자유롭게 사용·수정·재배포할 수 있습니다. 저작권 표시만 유지하면 됩니다. [LICENSE](../LICENSE)

@@ -1,36 +1,21 @@
-PC Privacy Guard / AI Preflight Audit Skill — Freeware & Source-Available No-Monetization License
+MIT License
+
 Copyright (c) 2026 kangyou04 (https://github.com/kangyou04/ai-preflight-audit-skill)
 
-1. Permitted Use (Free)
-You are granted a free, non-exclusive, worldwide license to download, install,
-run, inspect, and modify this skill for:
-- Personal use on your own devices.
-- Internal use within your company, school, or organization to audit and
-  protect your own development environments.
-- Non-commercial sharing of unmodified copies or links to the official
-  repository, provided that this copyright notice and license are preserved.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-2. Prohibited Use (No Monetization / No Resale)
-Without prior written permission from the copyright holder (kangyou04), you may
-NOT, directly or indirectly:
-- Sell, resell, rent, lease, sublicense, or charge any fee for this skill
-  or any modified/derivative version of it.
-- Monetize this skill through paid downloads, subscriptions, paywalls,
-  in-app purchases, adware, or sponsored installers.
-- Bundle or redistribute this skill (in whole or in part) as part of a
-  commercial product, paid software package, or paid service.
-- Remove or alter the original copyright notice, author attribution, or this
-  license file.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-3. Commercial / Redistribution Inquiries
-If you wish to redistribute, bundle, or use this skill in a commercial
-product or paid service, please contact the author via the official GitHub
-repository: https://github.com/kangyou04/ai-preflight-audit-skill
-
-4. Disclaimer of Warranty & Limitation of Liability
-THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

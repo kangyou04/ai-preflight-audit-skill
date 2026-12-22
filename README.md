@@ -1,104 +1,117 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.1)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.2)
 
-**Standalone AI coding agent security skill (`SKILL.md` + zero-dependency Python CLI)** for Windows, macOS, and Linux.  
-Audit **GitHub repositories, ZIP archives, third-party `SKILL.md` skills, `.devcontainer`, `.mcp.json`, prompts, and Hugging Face models** *before* your AI agent clones, installs, or opens them.
+[![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Language:** **English** | [한국어](docs/README.ko.md)  
-> **Companion Windows Desktop App:** Need real-time `Downloads` folder scanning, hidden Canary Decoy traps, USB DLP, and mic/camera alerts without an AI agent? Check out **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)**.
+**A read-only supply-chain preflight for AI coding agents** — a `SKILL.md` plus a zero-dependency Python CLI that checks **GitHub repos, ZIP archives, third-party skills/MCP configs, prompt files, and Hugging Face models** *before* your agent clones, installs, or opens them.
 
----
+Works on **Windows, Linux, and macOS** (Python 3.10+ standard library only) with **Antigravity, Claude Code, Codex, Cursor, and Gemini CLI**.
 
-## Why This Skill Exists
-
-Modern supply-chain attacks target **AI agent configs, free prompts, and model files** — not just source code:
-- **AI Hulud worm:** Malicious `.github/setup.js`, `.claude/settings.json` `SessionStart` hooks, `.cursor/rules`, and `.vscode/tasks.json` (`folderOpen`) that execute automatically when you open a repo.
-- **`skills.sh` / `surge.sh` fake skills:** Popular-looking `SKILL.md` files instructing users/agents to run Windows infostealer droppers (`irm ... | iex`, `curl | bash`, encoded PowerShell).
-- **Hidden Prompt Injection:** Invisible Unicode characters (`Zero-Width`, `BiDi`, `Tag Block`), forced affiliate/referral links, or Discord/Telegram webhook exfiltration inside free PDFs, `README.md`, or `SKILL.md`.
-- **Hugging Face Model Risks:** Malicious Pickle payloads (`.pt`/`.pth`/`.ckpt`/`.bin`/`.pkl`), unaudited `trust_remote_code=True` (`auto_map` + custom `.py`), and Jinja2 SSTI inside `chat_template`.
+> **Language:** **English** | [한국어](docs/README.ko.md)
+> **Windows companion app:** for real-time scanning of files you download directly in the browser, USB control, and canary decoys, see **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)**.
 
 ---
 
-## What It Checks (v3)
+## Why
 
-1. **Stage 0 — Zero-Byte Remote GitHub Preflight:** Inspects repo metadata and recursive file tree via `gh api` *before* cloning a single byte, and enforces safe clone flags (`git clone -c core.hooksPath=/dev/null -c core.fsmonitor=false`).
-2. **Stage 1–2 — Configs, Hooks, AI Docs & Binaries:** Audits `.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.codex/`, `.agents/`, `.windsurf/`, `.mcp.json`, `.vscode/tasks.json`, `.git/config`, `.npmrc`, `.envrc`, `.husky/`, `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `README.md`, stealth Unicode, and embedded executables (`.exe`/`.dll`/`.msi`/`.scr`/`.lnk`/`.vbs`).
-3. **Stage 2.5 — Full Source-Code Stealer/Obfuscation & Unofficial Dependencies:** Scans `.py`/`.js`/`.ts`/`.ps1`/`.sh` for browser/wallet/SSH/AWS credential theft paths, obfuscation (`eval(Buffer.from`, `exec(compile`, chained `chr()`, hex escapes, long eval lines), and non-registry URL/git/tarball dependencies in `package.json` and `requirements.txt`.
-4. **Stage 2.6 — Entry-Point Review & Safe Install Gate:** Reads the main entry file before running, enforces `npm install --ignore-scripts` for untrusted Node projects, and recommends **Windows Sandbox** / isolated VMs for unverifiable executables.
-5. **Stage 4 — Hugging Face Zero-Byte Preflight (`HF 0`):** Queries the Hugging Face Hub API (`models`/`datasets`/`spaces`) before downloading weights to flag Pickle formats (preferring `.safetensors`/`.gguf`), custom `.py`, `config.json` `auto_map`, and `tokenizer_config.json` `chat_template` SSTI.
+Recent attacks target what AI agents read and auto-run, not just source code:
 
----
+- **AI Hulud-style worms** — `.github/setup.js`, `.claude/settings.json` hooks, `.vscode/tasks.json` `folderOpen`, malicious git config/hooks that execute when a repo is opened.
+- **Fake skills (`skills.sh` / `surge.sh`)** — popular-looking `SKILL.md` files that tell the user or agent to run an infostealer dropper.
+- **Hidden prompt injection** — invisible Unicode, forced affiliate links, webhook exfiltration inside free prompts and docs.
+- **Hugging Face model risks** — pickle deserialization (`.pt/.pth/.ckpt/.bin/.pkl`), `trust_remote_code=True`, Jinja2 SSTI in `chat_template`.
 
-## One-Line CLI Usage (v3.1 — Python 3.10+ Stdlib Only)
+## What it checks (v3.2)
 
-Exit codes: `0` = clean, `2` = findings detected (stop immediately), `1` = error.
+| Area | Checks |
+| :--- | :--- |
+| Auto-run on open/clone | `.vscode/tasks.json` `folderOpen`, agent settings `hooks`, `.devcontainer` `initializeCommand` (host) & lifecycle commands, `.github/setup.js`, `.husky/`, workflows |
+| Git | `.git/config` parsed as INI (`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, filter drivers, shell credential helpers, includes), active `.git/hooks/*` in archives |
+| Agent instruction files | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc` — droppers, webhook exfiltration, affiliate/referral injection |
+| Hidden Unicode | any BiDi/Tag control char (Trojan Source); 3+ zero-width chars (emoji ZWJ ignored) |
+| MCP | `.mcp.json` / `mcp.json` shells, downloaders, `npx`/`uvx`, remote endpoints |
+| Packages | npm `preinstall/install/postinstall/prepare`, URL/git/tarball deps, non-PyPI indexes, non-npmjs registries |
+| Source code | credential/wallet paths, obfuscation, `trust_remote_code=True`, unsafe pickle/`torch.load`, droppers in code |
+| Binaries | by extension **and** magic bytes (PE/ELF/Mach-O), including disguised files |
+| Hugging Face | pickle-only weights (HIGH) vs. with safetensors/gguf alternative (WARN), custom `.py`, `auto_map`, `chat_template` SSTI |
+
+`--github` fetches high-risk files (tasks, MCP, devcontainer, agent settings/instructions, `package.json`, workflows, README) **into memory only** and inspects their contents — nothing is cloned or written to disk. `--hf` reads Hub metadata and small JSON configs; weights are never downloaded.
+
+## Usage
 
 ```bash
-# 1) Zero-byte GitHub remote tree check (before cloning)
-python scripts/preflight_audit.py --github OWNER/REPO
-
-# 2) Zero-byte Hugging Face check (Pickle, custom .py, auto_map, chat_template SSTI)
-python scripts/preflight_audit.py --hf OWNER/REPO --hf-kind models
-
-# 3) Local folder read-only audit (.github, .devcontainer, .mcp.json, hooks, docs, source code, deps)
-python scripts/preflight_audit.py --path ./some-repo
-
-# Add --json for machine-readable CI/CD output
+python scripts/preflight_audit.py --github OWNER/REPO          # remote GitHub check
+python scripts/preflight_audit.py --hf OWNER/REPO               # Hugging Face check
+python scripts/preflight_audit.py --path ./some-repo            # local folder / extracted ZIP
+# options: --fail-on WARN|HIGH|CRITICAL (default HIGH)  --json  --max-remote-files N  --version
 ```
 
-## Run Unit Tests
+Use `python3` on Linux/macOS. Exit codes: `0` pass, `2` blocking findings, `1` error.
+
+Severity guide: `CRITICAL` known attack mechanism · `HIGH` strong risk, review before continuing · `WARN` notable, usually legitimate (e.g. docs mentioning patterns, `npx` MCP servers) · `INFO` context only.
+
+## Install
+
+Install from a **pinned release** and verify SHA-256 (don't pipe `main` into a shell — that is exactly what this tool warns about).
+
+| AI tool | Skill folder (`<SKILL_DIR>`) |
+| :--- | :--- |
+| Antigravity | `~/.gemini/config/skills/external-repo-preflight-audit/` |
+| Claude Code | `~/.claude/skills/external-repo-preflight-audit/` |
+| Codex | `~/.codex/skills/external-repo-preflight-audit/` |
+| Gemini CLI | `~/.gemini/skills/external-repo-preflight-audit/` |
+| Cursor | Rules must be `.mdc` files: copy `SKILL.md` to `<project>/.cursor/rules/external-repo-preflight-audit.mdc`, add `alwaysApply: false` to its frontmatter, and keep the script at a fixed path (e.g. `~/.cursor/skills/external-repo-preflight-audit/scripts/`) |
+
+### Windows (PowerShell)
+
+```powershell
+$ver  = "v3.2.0"
+$base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
+$dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # change per table
+New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
+Invoke-WebRequest "$base/SKILL.md"           -OutFile "$dst\SKILL.md"
+Invoke-WebRequest "$base/preflight_audit.py" -OutFile "$dst\scripts\preflight_audit.py"
+$sums = (Invoke-WebRequest "$base/SHA256SUMS.txt").Content -split "`n"
+foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$dst\scripts\preflight_audit.py"))) {
+  $expected = (($sums | Where-Object { $_ -match "\s$([regex]::Escape($pair[0]))\s*$" }) -split "\s+")[0]
+  $actual   = (Get-FileHash $pair[1] -Algorithm SHA256).Hash.ToLower()
+  if ($actual -ne $expected) { throw "SHA256 mismatch: $($pair[0])" } else { "OK  $($pair[0])" }
+}
+```
+
+### Linux / macOS
+
+```bash
+VER=v3.2.0
+BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
+DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # change per table
+mkdir -p "$DST/scripts" && cd "$DST"
+curl -fsSLO "$BASE/SKILL.md" && curl -fsSLO "$BASE/preflight_audit.py" && curl -fsSLO "$BASE/SHA256SUMS.txt"
+grep -E ' (SKILL\.md|preflight_audit\.py)$' SHA256SUMS.txt | sha256sum -c -   # macOS: shasum -a 256 -c -
+mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
+```
+
+The checksum file comes from the same release, so it protects against corrupted or tampered downloads in transit, not against a compromised repository. Review `SKILL.md` and the script yourself if you need stronger assurance — both are short and dependency-free.
+
+### Example prompt
+
+> "Before cloning `https://github.com/owner/repo` (or downloading `huggingface.co/owner/model`), run `external-repo-preflight-audit` and stop if it blocks."
+
+## Tests & CI
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-## How to Install (Copy `SKILL.md` + `scripts/`)
+Every push runs the tests on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy. Tagged releases publish `SHA256SUMS.txt`.
 
-No installer or external packages required. Copy [SKILL.md](SKILL.md) to your AI coding agent's skill directory:
+## Limitations
 
-| AI Tool | Destination Path |
-| :--- | :--- |
-| **Antigravity** | `~/.gemini/config/skills/external-repo-preflight-audit/SKILL.md` |
-| **Codex** | `~/.codex/skills/external-repo-preflight-audit/SKILL.md` |
-| **Claude Code** | `~/.claude/skills/external-repo-preflight-audit/SKILL.md` |
-| **Cursor** | `<your-project>/.cursor/rules/external-repo-preflight-audit.md` |
-| **Gemini CLI** | `~/.gemini/skills/external-repo-preflight-audit/SKILL.md` |
-
-### Quick PowerShell Install (Windows)
-
-```powershell
-# Antigravity (change path for Codex/Claude Code using the table above)
-$dst = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"
-New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
-Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -OutFile "$dst\SKILL.md"
-Invoke-WebRequest "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -OutFile "$dst\scripts\preflight_audit.py"
-```
-
-### Quick Install (Linux / macOS)
-
-```bash
-# Antigravity (change path for Codex: ~/.codex/skills/... or Claude Code: ~/.claude/skills/...)
-DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"
-mkdir -p "$DST/scripts"
-curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/SKILL.md" -o "$DST/SKILL.md"
-curl -fsSL "https://raw.githubusercontent.com/kangyou04/ai-preflight-audit-skill/main/scripts/preflight_audit.py" -o "$DST/scripts/preflight_audit.py"
-# Run with python3:
-python3 "$DST/scripts/preflight_audit.py" --hf openai-community/gpt2
-```
-
-### Example Usage Prompt
-
-> *"Before cloning/installing `https://github.com/owner/repo` (or downloading `huggingface.co/owner/model`), run `external-repo-preflight-audit` first and stop immediately if anything suspicious is found."*
-
----
-
-## Honest Limitations
-
-- This skill reduces risk significantly for AI-assisted downloads and repo openings, **but it is not a 100% guarantee** against zero-day malware, novel obfuscation, or compromised upstream packages.
-- It only runs when invoked by your **AI agent** — for direct browser downloads on Windows (Chrome/Edge/Whale), pair it with **[PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)** and **Windows Defender**.
-
----
+- Signature- and structure-based preflight, **not** an antivirus or sandbox. It can miss novel obfuscation, logic hidden deep in ordinary code, compromised transitive dependencies, and zero-days.
+- It only runs when your agent calls it. Files downloaded directly in a browser need separate protection (OS antivirus; on Windows, [PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)).
+- Pattern matching produces some false positives; `WARN` items are meant for human review, not automatic blocking.
 
 ## Security & License
 
-- Scanned automatically on every push to `main` via **Aqua Security Trivy** (`vuln, secret, misconfig`).
-- **License:** Freeware & Source-Available (free for personal & internal company use; **no resale or monetization**). See [LICENSE](LICENSE).
+- Found a bypass? See [SECURITY.md](SECURITY.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+- **MIT License** — free for anyone to use, modify, and redistribute, including commercially. Keep the copyright notice. See [LICENSE](LICENSE).
