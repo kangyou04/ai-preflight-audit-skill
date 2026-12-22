@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.7)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.8)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -21,7 +21,7 @@ Recent attacks target what AI agents read and auto-run, not just source code:
 - **Hidden prompt injection** — invisible Unicode, forced affiliate links, webhook exfiltration inside free prompts, Copilot `.instructions.md`/`.prompt.md`, and docs.
 - **Hugging Face model risks** — pickle deserialization (`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` layers (`.keras/.h5`), `trust_remote_code=True`, Jinja2 SSTI in `chat_template` / `.jinja`.
 
-## What it checks (v3.7)
+## What it checks (v3.8)
 
 | Area | Checks |
 | :--- | :--- |
@@ -53,7 +53,28 @@ Severity guide: `CRITICAL` known attack mechanism · `HIGH` strong risk, review 
 
 ## Install
 
-Install from a **pinned release** and verify SHA-256 (don't pipe `main` into a shell — that is exactly what this tool warns about).
+Choose either the **interactive setup wizard** (lets you pick single-agent, all-agents global, or global + `PreToolUse` physical guard hook) or **manual pinned-release copy with SHA-256 verification** (don't pipe `main` into a shell — that is exactly what this tool warns about).
+
+### Option A: Interactive Setup Wizard (Choose Your Scope — Recommended)
+
+Download and verify `ai-preflight-audit-skill-v3.8.0.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
+
+```bash
+python scripts/setup.py            # Windows (use python3 on Linux/macOS)
+# Preview first without modifying any files:
+python scripts/setup.py --mode global-hooks --dry-run
+```
+
+The wizard auto-detects installed agents (`Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, `.agents`, `Cursor`), previews every file before writing, preserves existing user hooks, and lets you pick:
+
+1. **Single agent or current project only** (minimal footprint)
+2. **Global skill across all detected AI agents** (installs `SKILL.md` + `preflight_audit.py` everywhere)
+3. **Global skill + `PreToolUse` physical guard hook (`preflight_guard.py`)** — recommended for **Turbo / auto-approve mode**; hard-blocks unsafe `git clone` (missing `-c core.hooksPath=/dev/null -c core.fsmonitor=false`), pipe-to-shell droppers, `skills add`, and `pip/npm install git+...` before shell execution
+4. **Uninstall / revert (`--mode uninstall`)** — removes only the files and hook entries added by this tool
+
+> **Asking an AI agent to install this for you?** Tell your agent to ask you which of the 3 options above you want, then run `python scripts/setup.py --mode <single|global|global-hooks> --dry-run` first for your review.
+
+### Option B: Manual Pinned-Release Install (Skill Only, SHA-256 Verified)
 
 | AI tool | Skill folder (`<SKILL_DIR>`) |
 | :--- | :--- |
@@ -63,10 +84,10 @@ Install from a **pinned release** and verify SHA-256 (don't pipe `main` into a s
 | Gemini CLI | `~/.gemini/skills/external-repo-preflight-audit/` |
 | Cursor | Rules must be `.mdc` files: copy `SKILL.md` to `<project>/.cursor/rules/external-repo-preflight-audit.mdc`, add `alwaysApply: false` to its frontmatter, and keep the script at a fixed path (e.g. `~/.cursor/skills/external-repo-preflight-audit/scripts/`) |
 
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.7.0"
+$ver  = "v3.8.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # change per table
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -82,10 +103,10 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 }
 ```
 
-### Linux / macOS
+#### Linux / macOS
 
 ```bash
-VER=v3.7.0
+VER=v3.8.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # change per table
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -106,7 +127,7 @@ The checksum file comes from the same release, so it protects against corrupted 
 python -m unittest discover -s tests -v
 ```
 
-Every push runs 53 regression & unit tests on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
+Every push runs 63 regression & unit tests on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
 
 ## Limitations
 

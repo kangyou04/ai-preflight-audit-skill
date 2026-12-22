@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.8.0 — 2026-12-22
+
+### Opt-in interactive setup wizard & hardened cross-agent PreToolUse guard hook
+- **Interactive opt-in installer & uninstaller (`scripts/setup.py`):** auto-detects installed AI coding agents (`Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, `.agents`, `Cursor`), previews every planned file change before asking confirmation (`--dry-run` supported), and lets users choose: (1) single agent / current project only, (2) global skill install across all detected agents, (3) global skill + `PreToolUse` physical guard hook, or (4) clean uninstall/revert (`--mode uninstall`) that preserves all existing user hooks and settings and refuses to clobber malformed JSON.
+- **Hardened cross-agent `PreToolUse` guard hook (`scripts/preflight_guard.py`):** works across Antigravity (`decision: deny`), Claude Code, and OpenAI Codex (`exit 2`, fail-closed) on Windows/macOS/Linux with zero hardcoded paths. Blocks remote pipe-to-shell droppers, pipe-less `iex (iwr ...)`, backtick-escaped PowerShell, `base64 -d | sh`, encoded PowerShell flags, unsafe `git clone` (strictly requiring `-c core.hooksPath=/dev/null|NUL` and `-c core.fsmonitor=false`, rejecting `--recurse-submodules`, `ext::`, and unsafe `-c core.*` overrides), `npx/pnpx/bunx skills add`, `pip/uv/uvx install git+https://`, and `npm install git+/github:` without `--ignore-scripts`. Closes substring comment smuggling (`# preflight_audit.py`), `git commit; git clone` chaining, and arbitrary `core.hooksPath=./evil` bypasses.
+- **Release packaging & CI:** release ZIP and `SHA256SUMS.txt` now include `scripts/preflight_guard.py` and `scripts/setup.py`; added 5 comprehensive unit & red-team bypass tests in `tests/test_setup_and_guard.py` (63 total tests) and raised CI matrix job timeout to 45m to prevent `macos-latest` queue cancellations.
+
 ## v3.7.0 — 2026-12-22
 
 ### skills.sh LeaderboardCoup, OWASP AST05/AST08, ToxicSkills & Agent Takeout hardening

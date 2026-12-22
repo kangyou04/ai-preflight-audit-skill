@@ -30,12 +30,14 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           mkdir -p dist/pkg/external-repo-preflight-audit/scripts
           cp SKILL.md dist/pkg/external-repo-preflight-audit/
-          cp scripts/preflight_audit.py dist/pkg/external-repo-preflight-audit/scripts/
+          cp scripts/preflight_audit.py scripts/preflight_guard.py scripts/setup.py dist/pkg/external-repo-preflight-audit/scripts/
           cp LICENSE README.md dist/pkg/external-repo-preflight-audit/
           (cd dist/pkg && zip -r "../ai-preflight-audit-skill-${TAG}.zip" external-repo-preflight-audit)
           cp SKILL.md dist/SKILL.md
           cp scripts/preflight_audit.py dist/preflight_audit.py
-          (cd dist && sha256sum SKILL.md preflight_audit.py "ai-preflight-audit-skill-${TAG}.zip" > SHA256SUMS.txt)
+          cp scripts/preflight_guard.py dist/preflight_guard.py
+          cp scripts/setup.py dist/setup.py
+          (cd dist && sha256sum SKILL.md preflight_audit.py preflight_guard.py setup.py "ai-preflight-audit-skill-${TAG}.zip" > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -44,6 +46,8 @@ jobs:
           files: |
             dist/SKILL.md
             dist/preflight_audit.py
+            dist/preflight_guard.py
+            dist/setup.py
             dist/ai-preflight-audit-skill-${{ github.ref_name }}.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

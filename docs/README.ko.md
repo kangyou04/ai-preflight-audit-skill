@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.7)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.8)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -21,7 +21,7 @@
 - **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
 - **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.7)
+## 점검 범위 (v3.8)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
@@ -53,7 +53,28 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 
 ## 설치
 
-**버전을 고정한 릴리스에서 받고 SHA-256을 확인**하세요. `main` 브랜치를 바로 셸로 실행하는 방식은 이 도구가 경고하는 바로 그 패턴입니다.
+사용 환경에 따라 **선택형 대화식 설치 마법사(`setup.py`)** 또는 **수동 릴리스 복사 + SHA-256 검증** 중 편한 방법을 고르세요. (`main` 브랜치를 바로 셸로 파이프 실행하는 방식은 이 도구가 경고하는 바로 그 패턴입니다.)
+
+### 방법 A: 선택형 대화식 설치 마법사 (권장 — 직접 범위 선택)
+
+[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.8.0.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
+
+```bash
+python scripts/setup.py            # Windows (Linux/macOS는 python3)
+# 파일을 건드리지 않고 먼저 변경 목록만 미리보기:
+python scripts/setup.py --mode global-hooks --dry-run
+```
+
+PC에 설치된 AI 에이전트(`Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, `.agents`, `Cursor`)를 자동 감지한 뒤, 변경될 파일 목록을 먼저 보여주고 사용자가 직접 4가지 중 선택하게 합니다(기존 사용자 훅·설정은 100% 보존).
+
+1. **단일 에이전트 또는 현재 프로젝트에만 설치** *(최소 변경)*
+2. **감지된 모든 AI 에이전트에 전역 스킬 일괄 설치** *(권장 — `SKILL.md` + `preflight_audit.py` 동시 배치)*
+3. **전역 스킬 일괄 설치 + `PreToolUse` 물리 차단 가드 훅(`preflight_guard.py`) 적용** *(Turbo/자동 승인 모드 강력 권장 — 안전 플래그 없는 `git clone`, `curl|sh`/`irm|iex`, `skills add`, `pip/npm install git+...` 실행 직전 물리 차단)*
+4. **깔끔한 제거/원복 (`--mode uninstall`)** *(이 도구가 추가한 스킬·훅 항목만 삭제)*
+
+> **AI 에이전트에게 설치를 맡길 때:** 에이전트가 임의로 전역 설정을 바꾸지 않고 위 1~3번 선택지를 먼저 물어본 뒤 `python scripts/setup.py --mode <single|global|global-hooks> --dry-run`으로 미리보기를 확인하고 실행하도록 요청하세요.
+
+### 방법 B: 수동 버전 고정 설치 (스킬만 복사 · SHA-256 검증)
 
 | AI 도구 | 스킬 폴더 (`<SKILL_DIR>`) |
 | :--- | :--- |
@@ -63,10 +84,10 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 | Gemini CLI | `~/.gemini/skills/external-repo-preflight-audit/` |
 | Cursor | 규칙은 `.mdc` 파일이어야 합니다. `SKILL.md`를 `<프로젝트>/.cursor/rules/external-repo-preflight-audit.mdc`로 복사하고 frontmatter에 `alwaysApply: false`를 추가한 뒤, 스크립트는 고정 경로(예: `~/.cursor/skills/external-repo-preflight-audit/scripts/`)에 두세요 |
 
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.7.0"
+$ver  = "v3.8.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -82,10 +103,10 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 }
 ```
 
-### Linux / macOS
+#### Linux / macOS
 
 ```bash
-VER=v3.7.0
+VER=v3.8.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -106,7 +127,7 @@ mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
 python -m unittest discover -s tests -v
 ```
 
-푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 53개 단위·회귀 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 63개 단위·회귀 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
 
 ## 한계
 
