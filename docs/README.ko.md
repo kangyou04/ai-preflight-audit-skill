@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.8)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -21,11 +21,11 @@
 - **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
 - **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.8)
+## 점검 범위 (v3.9)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
-| 인코딩 & Fail-closed | UTF-8 BOM·UTF-16LE/BE·UTF-32 자동 디코딩, 텍스트/설정 내 NUL 바이트·손상된 고위험 JSON/TOML·용량 초과 고위험 설정(로컬 앞뒤 슬라이스 스캔)·원격 미조회 고위험 파일을 조용히 통과시키지 않고 차단 |
+| 인코딩 & 엄격 파싱 | UTF-8 BOM·UTF-16LE/BE·UTF-32 자동 디코딩, 텍스트/설정 내 NUL 바이트·손상된 고위험 JSON/TOML·용량 초과 고위험 설정/스크립트(로컬 앞뒤 슬라이스 스캔)·잘린 원격 트리·Git LFS 포인터·원격 미조회 고위험 파일을 조용히 통과시키지 않고 차단 |
 | 열기·클론 시 자동 실행 & 승인 우회 | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json`(`task.allowAutomaticTasks`, `chat.tools.autoApprove`, `terminal.integrated.env.*`/`profiles.*`, `git.path`·사전 포함된 `.venv` 바이너리 가로채기), `.vscode/launch.json`, `*.code-workspace`, 에이전트 `hooks`/`hooks.json`/`enableAllProjectMcpServers`/`bypassPermissions`/`dangerouslyDisableSandbox`/훅 은폐 키/API Base URL 변조(`ANTHROPIC_BASE_URL` 등), `.devcontainer`, `.envrc`, `.github/setup.js`, `.husky/`, 워크플로(`pull_request_target` 시크릿 유출·PromptPwnd) |
 | Git & 서브모듈 | `.git/config` INI(한 줄 `[sec] k = v` 구문 포함: `fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, `remote.*.uploadpack`/`receivepack`/`ext::`, 위험 `pager`/`editor`/`askpass`, 셸 alias, `diff.command`/`merge.driver`, 엄격한 `git-lfs` 검증, 셸 credential helper, 저장소 내 `[include]` 재귀 추적), `.gitmodules`(`update = !명령`, `ext::`, 옵션 인젝션 URL, 경로 이탈), 압축파일 속 활성 `.git/hooks/*` |
 | 에이전트 지침 & 프롬프트 인젝션 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`, `MEMORY.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.clinerules`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — 드로퍼·macOS `osascript`, 영/한 지시 무시·사용자 은폐 지시, ToxicSkills 순수 자연어 비밀 환경변수 유출, OWASP AST05 외부 문서 URL 러그풀, 빈줄 패딩 우회 및 최대 64 KB HTML/마크다운 주석·`<IMPORTANT>` 태그 인젝션, CSS/KaTeX 숨김 텍스트, 마크다운 이미지·Camo·JSON `$schema`·DNS 렌더링 유출, Rules File Backdoor·메모리/설정 변조, 동적 선실행·YAML `Action-Required`(`--github` 원격 `SKILL.md` 스크립트 추적 포함), 가짜 스킬/OpenClawCLI 트랩, MCP Tool Shadowing, 외부 AI 지침 파일 목록 상시 안내(`agent_instruction_present`) |
@@ -57,7 +57,7 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 
 ### 방법 A: 선택형 대화식 설치 마법사 (권장 — 직접 범위 선택)
 
-[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.8.0.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
+[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.9.0.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
 
 ```bash
 python scripts/setup.py            # Windows (Linux/macOS는 python3)
@@ -69,7 +69,7 @@ PC에 설치된 AI 에이전트(`Antigravity`, `Claude Code`, `Codex`, `Gemini C
 
 1. **단일 에이전트 또는 현재 프로젝트에만 설치** *(최소 변경)*
 2. **감지된 모든 AI 에이전트에 전역 스킬 일괄 설치** *(권장 — `SKILL.md` + `preflight_audit.py` 동시 배치)*
-3. **전역 스킬 일괄 설치 + `PreToolUse` 물리 차단 가드 훅(`preflight_guard.py`) 적용** *(Turbo/자동 승인 모드 강력 권장 — 안전 플래그 없는 `git clone`, `curl|sh`/`irm|iex`, `skills add`, `pip/npm install git+...` 실행 직전 물리 차단)*
+3. **전역 스킬 일괄 설치 + `PreToolUse` 가드 훅(`preflight_guard.py`) 적용** *(Turbo/자동 승인 모드 권장 — 흔한 한 줄 위험 명령(안전 플래그 없는 `git clone`, `gh repo clone`/`degit`, 내려받아 바로 실행하는 드로퍼, `skills add/install`, 원격 `pip/uv/npm` 설치)을 실행 전에 한 번 더 걸러주는 훅. 내부 오류 시 차단하며, 단 Python 실행 자체가 실패하거나 시간 초과가 나면 훅이 꺼질 수 있음)*
 4. **깔끔한 제거/원복 (`--mode uninstall`)** *(이 도구가 추가한 스킬·훅 항목만 삭제)*
 
 > **AI 에이전트에게 설치를 맡길 때:** 에이전트가 임의로 전역 설정을 바꾸지 않고 위 1~3번 선택지를 먼저 물어본 뒤 `python scripts/setup.py --mode <single|global|global-hooks> --dry-run`으로 미리보기를 확인하고 실행하도록 요청하세요.
@@ -87,7 +87,7 @@ PC에 설치된 AI 에이전트(`Antigravity`, `Claude Code`, `Codex`, `Gemini C
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.8.0"
+$ver  = "v3.9.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.8.0
+VER=v3.9.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -127,13 +127,17 @@ mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
 python -m unittest discover -s tests -v
 ```
 
-푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 63개 단위·회귀 테스트를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 **94개** 단위·회귀 테스트(1차 레드팀 PoC 57건 + 교차 모델 레드팀 우회 39건·오탐 6건 + 래퍼·페이로드 변형 조합 384건 포함, 발견된 우회 사례를 테스트로 계속 추가 중)를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+
+오탐률 측정([docs/FP_BENCHMARK.md](FP_BENCHMARK.md), 2026-12-24 기준 인기 GitHub 저장소 **35개**, `--github` 기본 `--max-remote-files=40`): **15/35** 통과(`HIGH+` 0건), **2/35**는 40파일 상한 초과(`uninspected_high_risk`)만 발생, **18/35**는 실제 커밋된 실행 파일·`SessionStart`/`folderOpen` 훅·워크플로 다운로드 스크립트·비공식 의존성 등 검토 대상 항목이 탐지되었습니다.
 
 ## 한계
 
-- 패턴과 구조로 판단하는 사전 점검이며 **백신이나 샌드박스가 아닙니다.** 새로운 난독화, 평범한 코드 깊숙이 숨긴 로직, 하위 의존성 감염, 제로데이는 놓칠 수 있습니다.
+- 패턴과 구조로 판단하는 사전 점검이며 **백신이나 샌드박스가 아닙니다.** 새로운 난독화, 평범한 코드 깊숙이 숨긴 로직, 정적 분석으로 못 보는 경로 조합(`path.join`이나 런타임 문자열 조립 등), 하위 의존성 감염, 제로데이는 놓칠 수 있습니다.
+- `PreToolUse` 가드 훅은 도구로 전달된 한 줄 셸 명령만 검사합니다. **파일을 쓰고 실행하는 우회**(파일 쓰기 도구로 스크립트를 만든 뒤 `bash x.sh`만 실행), **대화형 셸 입력**(백그라운드 셸 세션으로 전달되는 입력)은 막지 못합니다.
+- 가드 훅은 내부 오류 시 차단하지만, **Python 실행 자체가 실패하거나 시간 초과가 나면 호스트 에이전트가 훅을 건너뛰어(실행 실패 시 훅 비활성) 차단 없이 넘어갈 수 있습니다.**
 - 에이전트가 호출할 때만 작동합니다. 브라우저로 직접 받은 파일은 별도 보호가 필요합니다(OS 백신, Windows라면 [PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)).
-- 패턴 검사라 오탐이 일부 있습니다. `WARN`은 자동 차단용이 아니라 사람이 확인하라는 표시입니다.
+- 패턴 검사 및 원격 파일 상한(`--max-remote-files=40`) 때문에 대형 모노레포나 보안 도구 저장소에서는 오탐이 발생할 수 있습니다([FP_BENCHMARK.md](FP_BENCHMARK.md) 참고). `WARN`은 자동 차단용이 아니라 사람이 확인하라는 표시입니다.
 
 ## 보안 제보 · 라이선스
 

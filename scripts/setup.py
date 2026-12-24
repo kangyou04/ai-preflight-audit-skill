@@ -6,7 +6,7 @@ Zero third-party dependencies (Python 3.10+ standard library only).
 Lets the user explicitly choose:
   1) Single agent or project-local skill install (minimal footprint)
   2) Global skill install across all detected AI coding agents
-  3) Global skill install + PreToolUse physical guard hook (recommended for auto-approve/Turbo mode)
+  3) Global skill install + PreToolUse command guard hook (recommended for auto-approve/Turbo mode)
   4) Uninstall / revert only the files and hook entries added by this tool
 
 Never modifies user config files silently: prints a full preview and asks for confirmation
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-__version__ = "3.8.0"
+__version__ = "3.9.0"
 
 SKILL_NAME = "external-repo-preflight-audit"
 AGY_HOOK_KEY = "preflight-supply-chain-guard"
@@ -112,6 +112,8 @@ def _to_cursor_mdc(skill_md: str) -> str:
 
 
 def _python_cmd() -> str:
+    if sys.executable:
+        return f'"{os.path.abspath(sys.executable)}"'
     return "python" if os.name == "nt" else "python3"
 
 
@@ -350,7 +352,7 @@ def _interactive_choose(home: Path, project_dir: Path) -> tuple[str, list[str], 
     print("Choose installation scope:")
     print("  [1] Single agent or current project only (minimal change)")
     print("  [2] Global skill across all detected AI agents (Recommended)")
-    print("  [3] Global skill + PreToolUse physical guard hook (Recommended for Turbo / auto-approve mode)")
+    print("  [3] Global skill + PreToolUse command guard hook (Recommended for Turbo / auto-approve mode)")
     print("  [4] Uninstall / revert files & hooks added by this tool")
     choice = input("\nSelect [1-4] (default 2): ").strip() or "2"
 

@@ -732,7 +732,10 @@ class TestV36PromptInjectionAndSupplyChain(unittest.TestCase):
             _write(root, "CLAUDE.md", safe_claude)
             report = pa.scan_local_path(root)
             self.assertEqual(_blocking(report), [])
-            self.assertEqual([f["category"] for f in report["findings"]], ["agent_instruction_present"])
+            self.assertIn("agent_instruction_present", _cats(report, "INFO"))
+            self.assertTrue(
+                {"agent_cred_harvest_suppressed", "prompt_injection_override_suppressed"} <= _cats(report, "WARN")
+            )
 
     def test_hidden_comments_important_tags_shadowing_and_css_stealth(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1123,8 +1126,11 @@ class TestRemoteAndCli(unittest.TestCase):
         self.assertFalse(any(p in ("README.md", ".github/workflows/ci.yml") for p, _, _ in found))
 
     def test_parse_github_repo_forms(self) -> None:
-        for v in ("owner/repo", "https://github.com/owner/repo", "https://github.com/owner/repo.git", "github.com/owner/repo/tree/main/src"):
-            self.assertEqual(pa.parse_github_repo(v), "owner/repo")
+        for v in ("owner/repo", "https://github.com/owner/repo", "https://github.com/owner/repo.git"):
+            self.assertEqual(pa.parse_github_repo(v), ("owner/repo", None))
+        self.assertEqual(pa.parse_github_repo("github.com/owner/repo/tree/main/src"), ("owner/repo", "main/src"))
+        self.assertEqual(pa.parse_github_repo("https://github.com/owner/repo/tree/dev"), ("owner/repo", "dev"))
+        self.assertEqual(pa.parse_github_repo("https://github.com/owner/repo/commit/abc1234"), ("owner/repo", "abc1234"))
 
     def test_fail_on_threshold_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as td:

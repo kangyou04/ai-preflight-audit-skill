@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.8)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -21,11 +21,11 @@ Recent attacks target what AI agents read and auto-run, not just source code:
 - **Hidden prompt injection** — invisible Unicode, forced affiliate links, webhook exfiltration inside free prompts, Copilot `.instructions.md`/`.prompt.md`, and docs.
 - **Hugging Face model risks** — pickle deserialization (`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` layers (`.keras/.h5`), `trust_remote_code=True`, Jinja2 SSTI in `chat_template` / `.jinja`.
 
-## What it checks (v3.8)
+## What it checks (v3.9)
 
 | Area | Checks |
 | :--- | :--- |
-| Encoding & Fail-closed | Decodes UTF-8 BOM, UTF-16LE/BE, and UTF-32; flags embedded NUL bytes, malformed high-risk JSON/TOML, oversized high-risk configs (head+tail scan locally), and uninspected remote high-risk files instead of silently passing |
+| Encoding & Strict Parsing | Decodes UTF-8 BOM, UTF-16LE/BE, and UTF-32; blocks on embedded NUL bytes, malformed high-risk JSON/TOML, oversized high-risk configs/scripts (head+tail scan locally), truncated remote trees, Git LFS pointers, and uninspected remote high-risk files instead of silently passing |
 | Auto-run & Approval Bypass | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json` (`task.allowAutomaticTasks`, `chat.tools.autoApprove`, `terminal.integrated.env.*`/`profiles.*`, `git.path` & workspace binary hijacks incl. pre-shipped `.venv`), `.vscode/launch.json`, `*.code-workspace`, agent `hooks`/`hooks.json`/`enableAllProjectMcpServers`/`bypassPermissions`/`dangerouslyDisableSandbox`/hook stealth keys/API base-URL hijacks (`ANTHROPIC_BASE_URL` etc.), `.devcontainer`, `.envrc`, `.github/setup.js`, `.husky/`, workflows (`pull_request_target` secret dumps & PromptPwnd) |
 | Git & Submodules | `.git/config` INI incl. single-line `[sec] k = v` (`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, `remote.*.uploadpack`/`receivepack`/`ext::`, risky `pager`/`editor`/`askpass`, shell aliases, `diff.command`/`merge.driver`, strict `git-lfs` filter validation, shell credential helpers, recursive local `[include]` tracking), `.gitmodules` (`update = !...`, `ext::`, option-injection URLs, path traversal), active `.git/hooks/*` |
 | Agent Instructions & Prompt Injection | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`, `MEMORY.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.clinerules`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — droppers & macOS `osascript`, EN/KO instruction overrides & user-concealment directives, ToxicSkills natural-language secret env-var exfiltration, OWASP AST05 dynamic external-instruction URL rug-pull detection, blank-line padding evasion & up to 64 KB HTML/Markdown comment / `<IMPORTANT>` tag injections, CSS/KaTeX stealth text, Markdown image/Camo/JSON `$schema`/DNS exfiltration, Rules File Backdoor & memory/config tampering, pre-model dynamic shell & YAML `Action-Required` (incl. remote `SKILL.md` script chasing), fake-skill/OpenClawCLI traps, MCP Cross-Server Tool Shadowing, plus `INFO` inventory (`agent_instruction_present`) |
@@ -34,7 +34,7 @@ Recent attacks target what AI agents read and auto-run, not just source code:
 | Packages & Hook scripts | npm `preinstall/install/postinstall/prepare/dependencies` (local & remote `npm run` indirection, `--require=` & `python -m` chasing, fair round-robin `--github` queue, shorthand deps), `.npmrc` (`onload-script`, `script-shell`, non-npmjs registries), `pyproject.toml` local `backend-path` & URL deps, `requirements.txt` (`-r` recursive includes & non-PyPI indexes), **local & remote `--github`** bundled `node_modules/` inspection (LeaderboardCoup fake helper pkgs, trojanized `@tsconfig/strictest` JS even past 50 files, SHA-256 malware hashes, EtherHiding/C2 IoCs, WSL `/mnt/c/` & Windows `hosts` tampering), `/.well-known/skills/index.json` catalogs, pre-populated `node_modules`/`.venv` warnings |
 | Source code & `dist/`/`build/` | Extensionless `#!` shebang scripts, browser/wallet/SSH/AWS/GitHub CLI/kube/Docker/npmrc/agent credential access, obfuscation, `trust_remote_code=True`, unsafe pickle/`torch.load`, droppers in code (multi-line exec calls & trailing comments cannot downgrade active execution/reads; active execution, obfuscation, and credential reads inside `tests/` remain blocking) |
 | Binaries, Archives & Symlinks | By extension **and** magic bytes (PE up to 64 KB stub, ELF, single & Universal Mach-O) incl. disguised files & executables hidden in `.pytest_cache`/`__pycache__`, read-only `.zip`/`.whl`/`.docx`/`.xlsx`/`.pptx`/`.docm`/`.vsix`/`.jar` inspection (Office VBA macros, hidden prompt injection inside `.docx`/`.odt` XML, `.vsix` `package.json`), `.pyc`/`.pyo` bytecode (local & remote), local & remote git symlinks (`mode 120000`) escaping repo root (`CRITICAL`) |
-| Hugging Face, Ollama & GGUF | Accepts `OWNER/REPO` or full Hub URLs, pins fetches to `meta["sha"]`, inspects root & subdirectory `*/config.json`, `*/tokenizer_config.json`, and Ollama `Modelfile`s, pickle-only & Keras/HDF5 weights (HIGH) vs. safetensors/gguf alternative (WARN), custom `.py`, `auto_map`, fail-closed `hf_config_uninspected`, `chat_template`/`.jinja`/`Modelfile` SSTI **and** Agent Takeout prompt-injection/dropper payloads, plus read-only local `.gguf` header `tokenizer.chat_template` inspection |
+| Hugging Face, Ollama & GGUF | Accepts `OWNER/REPO` or full Hub URLs (with `--hf-revision`), pins fetches to `meta["sha"]`, inspects root & subdirectory `*/config.json`, `*/tokenizer_config.json` (incl. cross-repo `auto_map`), and Ollama `Modelfile`s, pickle-only & Keras/HDF5 weights (HIGH) vs. safetensors/gguf alternative (WARN), custom `.py`, blocks on uninspected configs (`hf_config_uninspected`) or uninspected GGUF headers (`hf_gguf_uninspected`), `chat_template`/`.jinja`/`Modelfile` SSTI **and** Agent Takeout prompt-injection/dropper payloads, plus bounded HTTP Range (256 KB) remote & local `.gguf` header `tokenizer.chat_template` inspection |
 
 `--github` fetches high-risk files and hook-referenced local scripts **into memory only** and inspects their contents — nothing is cloned or written to disk. `--hf` reads Hub metadata, small JSON configs, and Jinja templates; weights are never downloaded.
 
@@ -53,11 +53,11 @@ Severity guide: `CRITICAL` known attack mechanism · `HIGH` strong risk, review 
 
 ## Install
 
-Choose either the **interactive setup wizard** (lets you pick single-agent, all-agents global, or global + `PreToolUse` physical guard hook) or **manual pinned-release copy with SHA-256 verification** (don't pipe `main` into a shell — that is exactly what this tool warns about).
+Choose either the **interactive setup wizard** (lets you pick single-agent, all-agents global, or global + a `PreToolUse` hook that catches common one-line risky commands before execution) or **manual pinned-release copy with SHA-256 verification** (don't pipe `main` into a shell — that is exactly what this tool warns about).
 
 ### Option A: Interactive Setup Wizard (Choose Your Scope — Recommended)
 
-Download and verify `ai-preflight-audit-skill-v3.8.0.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
+Download and verify `ai-preflight-audit-skill-v3.9.0.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
 
 ```bash
 python scripts/setup.py            # Windows (use python3 on Linux/macOS)
@@ -69,7 +69,7 @@ The wizard auto-detects installed agents (`Antigravity`, `Claude Code`, `Codex`,
 
 1. **Single agent or current project only** (minimal footprint)
 2. **Global skill across all detected AI agents** (installs `SKILL.md` + `preflight_audit.py` everywhere)
-3. **Global skill + `PreToolUse` physical guard hook (`preflight_guard.py`)** — recommended for **Turbo / auto-approve mode**; hard-blocks unsafe `git clone` (missing `-c core.hooksPath=/dev/null -c core.fsmonitor=false`), pipe-to-shell droppers, `skills add`, and `pip/npm install git+...` before shell execution
+3. **Global skill + `PreToolUse` command guard hook (`preflight_guard.py`)** — a pre-execution hook that catches common one-line risky commands before they run (recommended for **Turbo / auto-approve mode**); blocks unsafe `git clone` (missing last-wins `-c core.hooksPath=/dev/null -c core.fsmonitor=false`), `gh repo clone`/`degit`, fetch-and-execute droppers, `skills add/install`, and remote `pip/uv/npm` installs before shell execution. Blocks on internal errors, though if Python itself fails to launch or times out, the host hook can be skipped.
 4. **Uninstall / revert (`--mode uninstall`)** — removes only the files and hook entries added by this tool
 
 > **Asking an AI agent to install this for you?** Tell your agent to ask you which of the 3 options above you want, then run `python scripts/setup.py --mode <single|global|global-hooks> --dry-run` first for your review.
@@ -87,7 +87,7 @@ The wizard auto-detects installed agents (`Antigravity`, `Claude Code`, `Codex`,
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.8.0"
+$ver  = "v3.9.0"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # change per table
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.8.0
+VER=v3.9.0
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # change per table
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -127,13 +127,16 @@ The checksum file comes from the same release, so it protects against corrupted 
 python -m unittest discover -s tests -v
 ```
 
-Every push runs 63 regression & unit tests on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
+Every push runs 94 regression & unit tests (including 57 initial red-team PoCs, 39 cross-model red-team bypasses + 6 FP checks, and 384 wrapper/payload variant combinations; discovered bypasses are continuously added as regression tests) on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
+
+False-positive benchmark ([docs/FP_BENCHMARK.md](docs/FP_BENCHMARK.md), 2026-12-24, 35 popular public GitHub repositories in `--github` mode with `--max-remote-files=40`): **15/35** pass with 0 `HIGH+`, **2/35** hit only the 40-file inspection cap (`uninspected_high_risk`), and **18/35** trigger review findings on real committed binaries, `SessionStart`/`folderOpen` hooks, workflow download scripts, or non-registry dependencies.
 
 ## Limitations
 
-- Signature- and structure-based preflight, **not** an antivirus or sandbox. It can miss novel obfuscation, logic hidden deep in ordinary code, compromised transitive dependencies, and zero-days.
+- Signature- and structure-based preflight, **not** an antivirus or sandbox. It can miss novel obfuscation, logic hidden deep in ordinary code, dynamic path assembly that static patterns cannot resolve (e.g., `path.join` or runtime string concatenation), compromised transitive dependencies, and zero-days.
+- The `PreToolUse` guard hook only inspects single shell commands passed to the tool. It **cannot** stop write-then-execute bypasses (writing a script via a file-write tool and running `bash x.sh`), interactive shell stdin sessions, or commands when the hook itself fails to run (if Python fails to launch, exits unexpectedly, or times out, host agents such as Antigravity and Claude Code treat the hook as non-blocking).
 - It only runs when your agent calls it. Files downloaded directly in a browser need separate protection (OS antivirus; on Windows, [PC Privacy Guard](https://github.com/kangyou04/pc-privacy-guard)).
-- Pattern matching produces some false positives; `WARN` items are meant for human review, not automatic blocking.
+- Pattern matching and strict limits (`--max-remote-files=40`) produce false positives on large monorepos and security-tooling repositories; see [docs/FP_BENCHMARK.md](docs/FP_BENCHMARK.md). `WARN` items are meant for human review, not automatic blocking.
 
 ## Security & License
 

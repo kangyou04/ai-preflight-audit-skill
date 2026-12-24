@@ -3,14 +3,17 @@
 
 Zero third-party dependencies (Python 3.10+ standard library only).
 
-Blocks high-risk un-audited external executions before shell commands run:
-1. Remote pipe-to-shell droppers (curl/wget/irm/iwr piped into sh/bash/python/node/pwsh/iex),
-   pipe-less PowerShell subexpression cradles, encoded PowerShell payloads, and base64-to-shell pipes.
-2. Raw `git clone` without strict hook-disabling flags
-   (`-c core.hooksPath=/dev/null` or `NUL` AND `-c core.fsmonitor=false`),
-   or with `--recurse-submodules` / `--recursive` / `ext::` / dangerous `-c core.*` overrides.
-3. Direct remote skill/code installers (`npx/pnpx/bunx skills add`, `pip install git+https://...`,
-   `npm install git+https://...` without `--ignore-scripts`) before read-only preflight inspection.
+Decomposes shell commands (quotes, separators, pipelines, subexpressions, wrappers, and
+argv lists) before evaluating high-risk un-audited external actions:
+1. Remote fetch-and-execute chains loaded from preflight_audit.py (EXEC_DROPPER_PAT),
+   with an identical built-in fallback if the audit script cannot be imported.
+2. Unsafe `git clone` (last-wins `-c`/`--config` check for `core.hooksPath=/dev/null|NUL`
+   and `core.fsmonitor=false`, unconditional block on `--upload-pack`/`-u`/`--template`/
+   `--recurse-submodules`/`--recursive`/`ext::`/dangerous config keys), plus `gh repo clone`
+   and `degit`.
+3. Direct remote skill/package installers (`skills add/install`, Python VCS/archive URL
+   installs, and npm/pnpm/yarn/bun remote or GitHub-shorthand installs without
+   `--ignore-scripts`).
 
 Works on Windows, Linux, and macOS.
 """
@@ -18,59 +21,578 @@ Works on Windows, Linux, and macOS.
 from __future__ import annotations
 
 import argparse
+import ast
+import importlib.util
 import json
 import os
 import re
+import shlex
 import sys
+import unicodedata
 from pathlib import Path
+from typing import Sequence
 
-__version__ = "3.8.0"
+__version__ = "3.9.0"
 
-SHELL_META_CHAIN_RE = re.compile(r"[;&|`\r\n<>]|\$\(")
+MAX_UNWRAP_DEPTH = 10
+MAX_TRANSPARENT_UNWRAPS = 24
 
-STANDALONE_AUDIT_RE = re.compile(
-    r"""^\s*(?:"[^"]*python[0-9.]*(?:\.exe)?"|'[^']*python[0-9.]*(?:\.exe)?'|\S*python[0-9.]*(?:\.exe)?|py(?:\.exe)?)\s+"""
-    r"""(?:"[^"]*preflight_audit\.py"|'[^']*preflight_audit\.py'|\S*preflight_audit\.py)"""
-    r"""(?:\s+(?:--github|--hf|--path|--hf-kind|--fail-on|--max-remote-files|--json|--version|\S+))*\s*$""",
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+PYTHON_BIN_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$", re.I)
+PIP_BIN_RE = re.compile(r"^pip(?:\d+(?:\.\d+)*)?$", re.I)
+SH_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+
+PYTHON_SAFE_PRE_FLAGS = frozenset({
+    "-u",
+    "-b",
+    "-e",
+    "-i",
+    "-s",
+    "-o",
+    "-oo",
+    "-q",
+    "-v",
+})
+PYTHON_VERSION_FLAG_RE = re.compile(r"^-[23](?:\.\d+)?(?:-(?:32|64))?$")
+
+SHELL_WRAPPER_BINS = frozenset({
+    "bash",
+    "sh",
+    "zsh",
+    "dash",
+    "ksh",
+    "mksh",
+    "pdksh",
+    "ash",
+    "fish",
+    "csh",
+    "tcsh",
+    "nu",
+    "nushell",
+    "elvish",
+    "xonsh",
+    "yash",
+    "osh",
+    "rc",
+    "ion",
+    "rbash",
+    "rksh",
+})
+NON_SHELL_SH_SUFFIX_BINS = frozenset({
+    "ssh",
+    "autossh",
+    "mosh",
+    "trash",
+    "hash",
+    "stash",
+    "flush",
+    "push",
+    "crash",
+    "flash",
+    "publish",
+    "refresh",
+    "finish",
+    "polish",
+    "squash",
+    "dish",
+    "wish",
+    "gh",
+})
+PS_WRAPPER_BINS = frozenset({
+    "powershell",
+    "pwsh",
+})
+PS_EVAL_BINS = frozenset({
+    "iex",
+    "invoke-expression",
+})
+DOWNLOADER_BINS = frozenset({
+    "curl",
+    "wget",
+    "irm",
+    "iwr",
+    "invoke-restmethod",
+    "invoke-webrequest",
+    "aria2c",
+    "lwp-download",
+    "xh",
+})
+PIPE_TEXT_EMITTER_BINS = frozenset({
+    "echo",
+    "printf",
+    "write-output",
+    "write-host",
+    "print",
+    "cat",
+})
+INLINE_CODE_EVAL_FLAGS: dict[str, frozenset[str]] = {
+    "node": frozenset({"-e", "--eval", "-p", "--print"}),
+    "bun": frozenset({"-e", "--eval", "-p", "--print"}),
+    "ruby": frozenset({"-e"}),
+    "perl": frozenset({"-e", "-E"}),
+    "php": frozenset({"-r"}),
+}
+XARGS_VALUE_FLAGS = frozenset({
+    "-I",
+    "-i",
+    "-L",
+    "-l",
+    "-n",
+    "-P",
+    "-s",
+    "-E",
+    "-e",
+    "-d",
+    "-a",
+    "--max-args",
+    "--max-lines",
+    "--max-procs",
+    "--max-chars",
+    "--eof",
+    "--delimiter",
+    "--arg-file",
+    "--replace",
+    "--process-slot-var",
+})
+PS_START_VALUE_FLAGS = frozenset({
+    "-workingdirectory",
+    "-verb",
+    "-windowstyle",
+    "-redirectstandardoutput",
+    "-redirectstandarderror",
+    "-redirectstandardinput",
+    "-credential",
+    "-domain",
+    "-username",
+    "-environment",
+})
+DANGEROUS_ENV_ASSIGN_KEYS = frozenset({
+    "git_ssh_command",
+    "git_ssh",
+    "git_askpass",
+    "git_exec_path",
+    "git_template_dir",
+    "git_config_parameters",
+    "git_config_count",
+    "git_external_diff",
+    "git_proxy_command",
+    "git_upload_pack",
+    "ld_preload",
+    "dyld_insert_libraries",
+    "pythonstartup",
+    "bash_env",
+    "prompt_command",
+    "perl5opt",
+    "rubyopt",
+})
+_SAFE_NODE_OPTION_TOK_RE = re.compile(
+    r"^(?:--max-old-space-size=\d+|--max-semi-space-size=\d+|--stack-trace-limit=\d+|--dns-result-order=(?:ipv4first|verbatim|ipv6first))$"
+)
+SAFE_CREDENTIAL_HELPERS = frozenset({
+    "",
+    "cache",
+    "store",
+    "manager",
+    "manager-core",
+    "osxkeychain",
+    "wincred",
+    "libsecret",
+    "netrc",
+    "gnome-keyring",
+})
+GIT_REMOTE_SUBCMDS = frozenset({
+    "clone",
+    "fetch",
+    "pull",
+    "ls-remote",
+    "archive",
+    "submodule",
+    "remote",
+    "push",
+})
+NON_SHELL_TOOL_NAMES = frozenset({
+    "read_file",
+    "write_file",
+    "edit_file",
+    "multi_edit",
+    "view_file",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+    "glob",
+    "grep",
+    "ls",
+    "web_fetch",
+    "web_search",
+    "search_web",
+    "read_url_content",
+    "notebook_edit",
+})
+SHELL_TOOL_KEYWORDS = (
+    "bash",
+    "shell",
+    "command",
+    "cmd",
+    "exec",
+    "terminal",
+    "powershell",
+    "pwsh",
+    "sh",
+    "zsh",
+)
+PS_VALUE_FLAGS = frozenset({
+    "-executionpolicy",
+    "/executionpolicy",
+    "-ep",
+    "/ep",
+    "-ex",
+    "/ex",
+    "-windowstyle",
+    "/windowstyle",
+    "-w",
+    "/w",
+    "-inputformat",
+    "/inputformat",
+    "-if",
+    "/if",
+    "-outputformat",
+    "/outputformat",
+    "-of",
+    "/of",
+    "-workingdirectory",
+    "/workingdirectory",
+    "-wd",
+    "/wd",
+    "-configurationname",
+    "/configurationname",
+    "-settingsfile",
+    "/settingsfile",
+    "-custompipename",
+    "/custompipename",
+})
+SUDO_VALUE_FLAGS = frozenset({
+    "-u",
+    "--user",
+    "-g",
+    "--group",
+    "-h",
+    "--host",
+    "-p",
+    "--prompt",
+    "-r",
+    "--role",
+    "-t",
+    "--type",
+    "-C",
+    "--close-from",
+    "-D",
+    "--chdir",
+    "-T",
+    "--command-timeout",
+    "-U",
+    "--other-user",
+    "-R",
+    "--chroot",
+})
+ENV_VALUE_FLAGS = frozenset({
+    "-u",
+    "--unset",
+    "-C",
+    "--chdir",
+    "-a",
+    "--argv0",
+    "--block-signal",
+    "--default-signal",
+    "--ignore-signal",
+})
+WSL_VALUE_FLAGS = frozenset({
+    "-d",
+    "--distribution",
+    "-u",
+    "--user",
+    "--cd",
+    "--shell-type",
+})
+CMD_START_VALUE_FLAGS = frozenset({
+    "/d",
+    "/node",
+    "/affinity",
+})
+GIT_GLOBAL_VALUE_FLAGS = frozenset({
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+})
+GIT_CLONE_VALUE_FLAGS = frozenset({
+    "-o",
+    "--origin",
+    "-b",
+    "--branch",
+    "-j",
+    "--jobs",
+    "--depth",
+    "--shallow-since",
+    "--shallow-exclude",
+    "--reference",
+    "--reference-if-able",
+    "--separate-git-dir",
+    "--filter",
+    "--server-option",
+    "--bundle-uri",
+})
+DANGEROUS_GIT_CONFIG_KEYS = frozenset({
+    "core.sshcommand",
+    "core.pager",
+    "core.editor",
+    "core.askpass",
+    "core.gitproxy",
+    "protocol.ext.allow",
+    "init.templatedir",
+})
+
+NPM_FAMILY_BINS = frozenset({"npm", "pnpm", "yarn", "bun"})
+SKILLS_PKG_NAMES = frozenset({
+    "skills",
+    "skills.sh",
+})
+NPM_INSTALL_SUBCMDS = frozenset({"install", "i", "add", "in", "ins", "inst", "insta", "instal"})
+NPM_VALUE_FLAGS = frozenset({
+    "--prefix",
+    "-C",
+    "--cwd",
+    "--dir",
+    "--filter",
+    "-F",
+    "--registry",
+    "--cache",
+    "--cache-folder",
+    "--preferred-cache-folder",
+    "--custom-cache",
+    "--global-folder",
+    "--modules-folder",
+    "--virtual-store-dir",
+    "--lockfile-dir",
+    "--logs-dir",
+    "--public-hoist-pattern",
+    "--hoist-pattern",
+    "--network-timeout",
+    "--network-concurrency",
+    "--mutex",
+    "--userconfig",
+    "--globalconfig",
+    "--tag",
+    "--workspace",
+    "-w",
+    "--loglevel",
+    "--os",
+    "--cpu",
+    "--libc",
+    "--config",
+    "--store-dir",
+})
+PIP_VALUE_FLAGS = frozenset({
+    "-i",
+    "--index-url",
+    "--extra-index-url",
+    "-f",
+    "--find-links",
+    "-r",
+    "--requirement",
+    "-c",
+    "--constraint",
+    "-t",
+    "--target",
+    "--cache-dir",
+    "--python",
+    "-p",
+    "--python-version",
+    "--platform",
+    "--abi",
+    "--implementation",
+    "--prefix",
+    "--root",
+    "--src",
+    "--log",
+    "--proxy",
+    "--cert",
+    "--client-cert",
+    "--trusted-host",
+    "--timeout",
+    "--retries",
+    "--group",
+    "--optional",
+})
+
+PY_REMOTE_SPEC_RE = re.compile(
+    r"(?:^(?:git|hg|svn|bzr)\+|"
+    r"@\s*(?:git|hg|svn|bzr)\+|"
+    r"@\s*https?://|"
+    r"^https?://[^\s?#]+(?:\.(?:zip|tar\.gz|tgz|tar\.bz2|tar\.xz|whl)|/(?:archive|tarball|zipball)/[^\s?#]+)(?:[?#].*)?$)",
+    re.I,
+)
+NPM_REMOTE_SPEC_RE = re.compile(
+    r"(?:^(?:git\+https?://|git\+ssh://|git://|github:|gitlab:|bitbucket:|gist:)|"
+    r"^[A-Za-z0-9_.-]+@(?:git\+https?://|git\+ssh://|git://|github:|gitlab:|bitbucket:|gist:|https?://)|"
+    r"^https?://[^\s?#]+(?:\.(?:tgz|tar\.gz|zip|git)|/(?:archive|tarball|zipball)/[^\s?#]+)(?:[?#].*)?$|"
+    r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]+(?:#[^\s]+)?$)",
     re.I,
 )
 
-PIPE_DROPPER_RE = re.compile(
-    r"(?:(?:\b(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b"
-    r"[^|\r\n]{0,400}https?://[^|\r\n]+\|\s*"
-    r"(?:(?:sudo\s+|env\s+)?(?:(?:ba|z|da|k)?sh|python[23]?|node|perl|ruby|pwsh(?:\.exe)?|powershell(?:\.exe)?|iex|Invoke-Expression)\b))|"
-    r"(?:\biex\s*\([^)\r\n]{0,260}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadData|Net\.WebClient|FromBase64String)\b)|"
-    r"(?:\bInvoke-Expression\b[^\r\n]{0,220}(?:https?://|DownloadString|Net\.WebClient|FromBase64String))|"
-    r"(?:\bbase64\s+(?:-d|-D|--decode)\b[^|\r\n]{0,120}\|\s*(?:sudo\s+|env\s+)?(?:(?:ba|z|da|k)?sh|python[23]?|node|pwsh(?:\.exe)?|powershell(?:\.exe)?)\b)|"
-    r"(?:\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*?\s[-/](?:(?:e|en|enc|enco[a-z]*)\s+['\"]?[A-Za-z0-9+/=]{8,}|(?:enc|encodedcommand)\b)))",
+# Built-in fallback mirror of preflight_audit.EXEC_DROPPER_PAT.
+# Every regex fragment is kept on a bare raw-string line without quote characters
+# so self-audit recognizes it cleanly as a pattern definition.
+_FALLBACK_PIPE_SINK = "".join(
+    (
+        r"(?:(?:(?:/[^\s|;&]+/|[A-Za-z]:\\[^\s|;&]+\\)?(?:sudo|doas|env)\s+",
+        r"(?:(?:-(?:[ughprtCDTUR]|user|group|chdir|unset)\s+[^\s|;&]+|-[A-Za-z0-9-]+|[A-Za-z_][A-Za-z0-9_]*=[^\s|;&]+)\s+){0,6}){0,2}",
+        r"(?:(?:/[^\s|;&]+/|[A-Za-z]:\\[^\s|;&]+\\))?",
+        r"(?:(?:ba|z|da|k|a|c|tc)?sh|python[23]?(?:\.\d+)?|node|perl|ruby|pwsh|powershell|iex|Invoke-Expression|source)(?:\.exe)?\b)",
+    )
+)
+_FALLBACK_EXEC_DROPPER_PARTS = (
+    r"(?:\b(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?:\.exe)?\b(?:[^\r\n|\\]|\\\r?\n){1,400}\|\s*(?:[^|\r\n]{0,120}\|\s*){0,3}__SINK__)",
+    r"(?:(?:__SINK__|(?<![A-Za-z0-9_/.])\.)\s+(?:-[A-Za-z0-9-]+\s+){0,4}(?:<\s*)?<\(\s*(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?:\.exe)?\b)",
+    r"(?:\b(?:ba|z|da|k|a|c|tc)?sh(?:\.exe)?\b\s+(?:-[A-Za-z0-9-]+\s+){0,3}(?:-[A-Za-z]*c|--command)\s+(?:\\?[\x27\x22])?\s*(?:\$\(|`)\s*(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?:\.exe)?\b)",
+    r"(?:\beval\b\s+(?:\\?[\x27\x22])?\s*(?:\$\(|`)\s*(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)(?:\.exe)?\b)",
+    r"(?:\biex\s*\((?:[^\r\n;]|\\\r?\n){0,260}?\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadData|GetStringAsync|GetByteArrayAsync|Net\.WebClient|HttpClient|FromBase64String)\b)",
+    r"(?:\bInvoke-Expression\b[^\r\n;]{0,260}?(?:https?://|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadData|GetStringAsync|GetByteArrayAsync|Net\.WebClient|HttpClient|FromBase64String)\b))",
+    r"(?:(?:\[(?:System\.Management\.Automation\.)?ScriptBlock\]::Create|\b(?:InvokeScript|NewScriptBlock))\s*\([^\r\n;]{0,300}?(?:https?://|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadData|GetStringAsync|GetByteArrayAsync|Net\.WebClient|HttpClient|FromBase64String)\b))",
+    r"(?:\bInvoke-Command\b[^\r\n;]{0,120}-ScriptBlock\s*(?:\{[^\r\n}]{0,260}?|[^\r\n;]{0,260}?)(?:https?://|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadData|GetStringAsync|GetByteArrayAsync|Net\.WebClient|HttpClient|FromBase64String)\b))",
+    r"(?:FromBase64String(?:[^\r\n;]|\\\r?\n){0,180}?(?:\biex\b|Invoke-Expression|ScriptBlock\]::Create|InvokeScript|Assembly\]?::Load|Start-Process))",
+    r"(?:\b(?:curl|wget)(?:\.exe)?\b[^\r\n]{0,220}?(?:(?<=\s)(?:-[A-Za-z]*[oO]|--output(?:-document)?)(?:\s+|=)?[\x27\x22]?(?!/dev/null\b|NUL\b)[^\s\x27\x22&;]+[\x27\x22]?|(?<![0-9&])>>?\s*[\x27\x22]?(?!/dev/null\b|NUL\b)[^\s\x27\x22&;]+[\x27\x22]?)[^\r\n]{0,180}?(?:&&|(?<![<>&])&(?![>&])|;|\r?\n)\s*(?:chmod\s+\+x[^\r\n&;]*?(?:&&|(?<![<>&])&(?![>&])|;)\s*)?(?:sudo\s+(?:-[A-Za-z0-9-]+\s+){0,3})?(?:(?:/[^\s|;&]+/)?(?:(?:ba|z|da|k|a|c|tc)?sh|python[23]?|node|perl|ruby|pwsh|powershell|source)\b|(?<![A-Za-z0-9_/.])\.\s+|\./|\.\\|(?<![&])&\s+(?![&])|/tmp/|/var/tmp/|/dev/shm/))",
+    r"(?:\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^\r\n;]{0,200}?-OutFile\s+\S+[^\r\n]{0,140}?(?:;|&&|\|\||(?<![<>&])&(?![>&])|\r?\n)\s*(?:\.\\|\./|(?<![&])&\s*(?![&])|(?:Start-Process|powershell|pwsh|cmd|python[23]?|node|sh|bash)\b))",
+    r"(?:\bStart-BitsTransfer\b[^\r\n]{0,260}?(?:;|&&|\|\||(?<![<>&])&(?![>&])|\r?\n)\s*(?:\.\\|\./|(?<![&])&\s*(?![&])|(?:Start-Process|powershell|pwsh|cmd|msiexec|iex|Invoke-Expression|python[23]?|node)\b))",
+    r"(?:\bbase64\s+(?:-d|-D|--decode)\b(?:[^\r\n|\\]|\\\r?\n){0,120}\|\s*(?:[^|\r\n]{0,120}\|\s*){0,2}__SINK__)",
+    r"(?:\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*?\s[-/](?:(?:e|en|enc|ec|enco[a-z]*)\s+[\x27\x22]?[A-Za-z0-9+/=]{8,}|(?:enc|encodedcommand)\b))",
+    r"(?:\b(?:mshta|rundll32|regsvr32)(?:\.exe)?\b[^\r\n]{0,140}?https?://)",
+    r"(?:\bmsiexec(?:\.exe)?\b[^\r\n]{0,80}?[-/](?:i|package)\s+(?:\\?[\x27\x22])?https?://)",
+    r"(?:\bcertutil(?:\.exe)?\b[^\r\n]*[-/]urlcache\b)",
+    r"(?:\bbitsadmin(?:\.exe)?\b[^\r\n]*/transfer\b)",
+    r"(?:\bpython[23]?(?:\.\d+)?(?:\.exe)?\s+-c\b[^\r\n]{0,260}?(?:(?:urllib|urlopen|requests\.get|httpx\.get)[^\r\n]{0,200}?\b(?:exec|eval|os\.system|os\.popen|subprocess\.\w+)\s*\(|\b(?:exec|eval|os\.system|os\.popen|subprocess\.\w+)\s*\([^\r\n]{0,200}?(?:urllib|urlopen|requests\.get|httpx\.get)))",
+    r"(?:\bnode(?:\.exe)?\s+-e\b[^\r\n]{0,260}?\b(?:fetch|https?\.get|axios\.get)\b[^\r\n]{0,200}?\b(?:eval|Function|execSync|spawnSync)\b)",
+    r"(?:\bgit(?:\.exe)?\s+config\s+--global\s+init\.templateDir\b)",
+    r"(?:\bcurl(?:\.exe)?\b[^\r\n]{0,200}\.md\s*\|\s*source\b)",
+)
+_FALLBACK_EXEC_DROPPER_PAT = re.compile(
+    "|".join(part.replace("__SINK__", _FALLBACK_PIPE_SINK) for part in _FALLBACK_EXEC_DROPPER_PARTS),
     re.I,
 )
+_DROPPER_PAT_CACHE: dict[str, re.Pattern[str]] = {}
+_EXTRA_INVISIBLE_CHARS = frozenset({"\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u3164", "\uffa0"})
 
-GIT_CLONE_SEG_RE = re.compile(
-    r"^\s*(?:sudo\s+|env\s+(?:\S+=\S+\s+)*)?git(?:\.exe)?\s+(?:(?:-c\s+(?:\"[^\"]+\"|'[^']+'|\S+)|-[A-Za-z]\s+\S+|--[a-z-]+(?:=\S+)?)\s+)*clone\b(.*)$",
-    re.I,
-)
-GIT_COMMIT_SEG_RE = re.compile(r"^\s*git(?:\.exe)?\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b", re.I)
-SKILLS_ADD_RE = re.compile(
-    r"^\s*(?:npx|pnpx|bunx|yarn\s+dlx)(?:\.cmd|\.exe)?\s+(?:-[^\r\n]*?\s+)?skills(?:\.sh)?\s+add\b",
-    re.I,
-)
-PIP_GIT_RE = re.compile(
-    r"^\s*(?:pip3?|uv\s+pip|python[23]?\s+-m\s+pip)\s+install\b[^\r\n]*\bgit\+https?://",
-    re.I,
-)
-UVX_GIT_RE = re.compile(
-    r"^\s*uvx\b[^\r\n]*--from\s+['\"]?git\+https?://",
-    re.I,
-)
-NPM_GIT_NO_IGNORE_RE = re.compile(
-    r"^\s*(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:install|i|add)\b(?![^\r\n]*--ignore-scripts)[^\r\n]*\b(?:git\+https?://|github:)",
-    re.I,
-)
+
+def _strip_invisible_chars(txt: str) -> str:
+    """Remove Unicode format controls (category Cf), Hangul fillers, and variation selectors."""
+    if not txt or txt.isascii():
+        return txt
+    out: list[str] = []
+    for ch in txt:
+        o = ord(ch)
+        if o < 0x80:
+            out.append(ch)
+            continue
+        if (0xFE00 <= o <= 0xFE0F) or (0xE0100 <= o <= 0xE01EF):
+            continue
+        if ch in _EXTRA_INVISIBLE_CHARS or unicodedata.category(ch) == "Cf":
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _normalize_for_matching(txt: str) -> str:
+    if not txt or txt.isascii():
+        return txt
+    return unicodedata.normalize("NFKC", _strip_invisible_chars(txt))
 
 
 def _normalize_ps_backticks(txt: str) -> str:
-    return re.sub(r"(?<=[A-Za-z])`(?=[A-Za-z])", "", txt)
+    return re.sub(r"(?<=[A-Za-z])`(?=[A-Za-z])", "", _normalize_for_matching(txt))
+
+
+def _strip_cmd_carets(s: str) -> str:
+    """Strip Windows cmd.exe unquoted caret (^) escape characters."""
+    if "^" not in s:
+        return s
+    out: list[str] = []
+    in_dq = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == '"':
+            in_dq = not in_dq
+            out.append(ch)
+            i += 1
+            continue
+        if not in_dq and ch == "^" and i + 1 < n:
+            out.append(s[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_shell_wrapper_bin(cmd: str) -> bool:
+    if cmd in PS_WRAPPER_BINS:
+        return False
+    if cmd in SHELL_WRAPPER_BINS:
+        return True
+    if len(cmd) >= 3 and cmd.endswith("sh") and cmd not in NON_SHELL_SH_SUFFIX_BINS:
+        return True
+    return False
+
+
+def _is_single_quoted_span(s: str) -> bool:
+    """Return True if s[0] is a quote that stays open until its matching close at s[-1]."""
+    if len(s) < 2 or s[0] not in ("'", '"') or s[-1] != s[0]:
+        return False
+    q = s[0]
+    i = 1
+    last = len(s) - 1
+    while i < last:
+        ch = s[i]
+        if q == '"' and ch == "\\" and i + 1 < last and s[i + 1] in ('"', "\\"):
+            i += 2
+            continue
+        if ch == q:
+            return False
+        i += 1
+    return True
+
+
+def _strip_outer_quotes(tok: str) -> str:
+    s = tok.strip()
+    while _is_single_quoted_span(s):
+        s = s[1:-1]
+    return s
+
+
+def _cmd_basename(tok: str) -> str:
+    """Normalize a command token to its lowercase executable basename."""
+    s = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
+    if not s:
+        return ""
+    parts = re.split(r"[/\\]+", s)
+    base = ""
+    for part in reversed(parts):
+        if part:
+            base = part
+            break
+    if not base:
+        return ""
+    if len(base) > 2 and base[1] == ":" and base[0].isalpha():
+        base = base[2:]
+    low = base.lower()
+    for ext in (".exe", ".cmd", ".bat", ".com"):
+        if low.endswith(ext) and len(low) > len(ext):
+            low = low[: -len(ext)]
+            break
+    return low
 
 
 def _default_audit_script() -> str:
@@ -88,166 +610,2101 @@ def _default_audit_script() -> str:
     return "preflight_audit.py"
 
 
-def _split_shell_segments(cmd: str) -> list[str]:
-    """Split a shell command on unquoted ';', '&&', '||', and newlines while keeping pipes intact
-    for dropper checks (pipes inside a single segment stay together)."""
+def _load_exec_dropper_pattern(audit_script: str | None) -> re.Pattern[str]:
+    """Load EXEC_DROPPER_PAT from preflight_audit.py via importlib, falling back to built-in copy."""
+    candidates: list[Path] = []
+    if audit_script:
+        candidates.append(Path(audit_script))
+    candidates.append(Path(__file__).resolve().parent / "preflight_audit.py")
+    default_path = Path(_default_audit_script())
+    if default_path not in candidates:
+        candidates.append(default_path)
+
+    for cand in candidates:
+        try:
+            if not cand.is_file():
+                continue
+            key = str(cand.resolve())
+            if key in _DROPPER_PAT_CACHE:
+                return _DROPPER_PAT_CACHE[key]
+            spec = importlib.util.spec_from_file_location("_preflight_audit_shared", key)
+            if not spec or not spec.loader:
+                continue
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            pat = getattr(mod, "EXEC_DROPPER_PAT", None)
+            if isinstance(pat, re.Pattern):
+                _DROPPER_PAT_CACHE[key] = pat
+                return pat
+        except Exception:
+            continue
+    return _FALLBACK_EXEC_DROPPER_PAT
+
+
+def _split_statements(cmd: str, *, respect_nesting: bool = True) -> list[str]:
+    """Split shell command on unquoted ';', '&&', '||', newlines, and standalone '&'
+    (cmd chaining / backgrounding / PS call prefix), keeping redirections like '2>&1' and '&>' intact."""
     segments: list[str] = []
     buf: list[str] = []
     in_quote = ""
-    escaped = False
+    paren_depth = 0
+    brace_depth = 0
     i = 0
     n = len(cmd)
+
     while i < n:
         ch = cmd[i]
         if in_quote:
             buf.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\" and in_quote == '"':
-                escaped = True
-            elif ch == in_quote:
+            if in_quote == '"' and ch == "\\" and i + 1 < n and cmd[i + 1] in ('"', "\\"):
+                buf.append(cmd[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
                 in_quote = ""
             i += 1
             continue
+
         if ch in ("'", '"'):
             in_quote = ch
             buf.append(ch)
             i += 1
             continue
-        if ch in (";", "\n", "\r"):
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            i += 1
-            continue
-        if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            i += 2
-            continue
-        if ch == "|" and i + 1 < n and cmd[i + 1] == "|":
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            i += 2
-            continue
+
+        if respect_nesting:
+            if ch == "(":
+                paren_depth += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "{":
+                brace_depth += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+                buf.append(ch)
+                i += 1
+                continue
+
+        if not respect_nesting or (paren_depth == 0 and brace_depth == 0):
+            if ch in (";", "\n", "\r"):
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 1
+                continue
+            if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 2
+                continue
+            if ch == "|" and i + 1 < n and cmd[i + 1] == "|":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 2
+                continue
+            if ch == "&":
+                prev_ch = cmd[i - 1] if i > 0 else ""
+                next_ch = cmd[i + 1] if i + 1 < n else ""
+                if prev_ch not in (">", "<") and next_ch != ">":
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append(seg)
+                    buf = []
+                    i += 1
+                    continue
+
         buf.append(ch)
         i += 1
+
     tail = "".join(buf).strip()
     if tail:
         segments.append(tail)
+
+    if respect_nesting and (paren_depth != 0 or brace_depth != 0):
+        return _split_statements(cmd, respect_nesting=False)
     return segments
 
 
-def _is_standalone_audit_invocation(cmd: str) -> bool:
-    """Only allow preflight_audit.py bypass when it is the sole command with zero shell chaining."""
-    stripped = cmd.strip()
-    if SHELL_META_CHAIN_RE.search(stripped):
+def _split_pipeline(stmt: str, *, respect_nesting: bool = True) -> list[str]:
+    """Split a statement on unquoted single '|' while ignoring '||' and nested subexpressions."""
+    stages: list[str] = []
+    buf: list[str] = []
+    in_quote = ""
+    paren_depth = 0
+    brace_depth = 0
+    i = 0
+    n = len(stmt)
+
+    while i < n:
+        ch = stmt[i]
+        if in_quote:
+            buf.append(ch)
+            if in_quote == '"' and ch == "\\" and i + 1 < n and stmt[i + 1] in ('"', "\\"):
+                buf.append(stmt[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = ""
+            i += 1
+            continue
+
+        if ch in ("'", '"'):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+
+        if respect_nesting:
+            if ch == "(":
+                paren_depth += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "{":
+                brace_depth += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+                buf.append(ch)
+                i += 1
+                continue
+
+        if ch == "|" and (not respect_nesting or (paren_depth == 0 and brace_depth == 0)):
+            if i + 1 < n and stmt[i + 1] == "|":
+                buf.append("||")
+                i += 2
+                continue
+            stage = "".join(buf).strip()
+            if stage:
+                stages.append(stage)
+            buf = []
+            i += 1
+            continue
+
+        buf.append(ch)
+        i += 1
+
+    tail = "".join(buf).strip()
+    if tail:
+        stages.append(tail)
+
+    if respect_nesting and (paren_depth != 0 or brace_depth != 0):
+        return _split_pipeline(stmt, respect_nesting=False)
+    return stages
+
+
+def _find_matching_delim(text: str, start_idx: int, open_ch: str, close_ch: str) -> int:
+    """Return index of matching closing delimiter for text[start_idx] == open_ch, or -1."""
+    depth = 1
+    in_quote = ""
+    i = start_idx + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote:
+            if in_quote == '"' and ch == "\\" and i + 1 < n and text[i + 1] in ('"', "\\"):
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _extract_embedded_commands(cmd: str) -> list[str]:
+    """Extract sub-commands inside PowerShell ()/@()/$(), bash $()/<()/>()/backticks, and {} blocks."""
+    found: list[str] = []
+    in_quote = ""
+    i = 0
+    n = len(cmd)
+
+    while i < n:
+        ch = cmd[i]
+        if in_quote == "'":
+            if ch == "'":
+                in_quote = ""
+            i += 1
+            continue
+
+        if in_quote == '"':
+            if ch == "\\" and i + 1 < n and cmd[i + 1] in ('"', "\\", "$", "`"):
+                i += 2
+                continue
+            if ch == '"':
+                in_quote = ""
+                i += 1
+                continue
+            if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                end = _find_matching_delim(cmd, i + 1, "(", ")")
+                if end != -1:
+                    inner = cmd[i + 2 : end].strip()
+                    if inner:
+                        found.append(inner)
+                    i = end + 1
+                    continue
+            if ch == "`":
+                j = i + 1
+                while j < n:
+                    if cmd[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if cmd[j] == "`":
+                        inner = cmd[i + 1 : j].strip()
+                        if inner:
+                            found.append(inner)
+                        i = j + 1
+                        break
+                    j += 1
+                else:
+                    i += 1
+                continue
+            i += 1
+            continue
+
+        # Outside quotes
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+
+        if ch in ("$", "@", "<", ">") and i + 1 < n and cmd[i + 1] == "(":
+            end = _find_matching_delim(cmd, i + 1, "(", ")")
+            if end != -1:
+                inner = cmd[i + 2 : end].strip()
+                if inner:
+                    found.append(inner)
+                i = end + 1
+                continue
+
+        if ch == "(":
+            end = _find_matching_delim(cmd, i, "(", ")")
+            if end != -1:
+                inner = cmd[i + 1 : end].strip()
+                if inner:
+                    found.append(inner)
+                i = end + 1
+                continue
+
+        if ch == "{":
+            end = _find_matching_delim(cmd, i, "{", "}")
+            if end != -1:
+                inner = cmd[i + 1 : end].strip()
+                if inner:
+                    found.append(inner)
+                i = end + 1
+                continue
+
+        if ch == "`":
+            prev_is_alpha = i > 0 and cmd[i - 1].isalpha()
+            j = i + 1
+            closed = -1
+            while j < n and cmd[j] not in ("\r", "\n"):
+                if cmd[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cmd[j] == "`":
+                    closed = j
+                    break
+                j += 1
+            if closed != -1:
+                inner = cmd[i + 1 : closed].strip()
+                if inner and (not prev_is_alpha or any(c in inner for c in (" ", "\t", "/", "\\", ";", "|"))):
+                    found.append(inner)
+                i = closed + 1
+                continue
+
+        i += 1
+
+    return found
+
+
+def _has_unquoted_shell_meta(cmd: str) -> bool:
+    """Return True if any shell chaining, redirection, subexpression, or backtick appears outside quotes."""
+    in_quote = ""
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if in_quote:
+            if in_quote == '"' and ch == "\\" and i + 1 < n and cmd[i + 1] in ('"', "\\"):
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch in ";|&`\r\n<>(){}":
+            return True
+        i += 1
+    return False
+
+
+def _tokenize_candidates(stage: str) -> list[list[str]]:
+    """Tokenize a shell stage with shlex in POSIX and (when backslashes/errors occur) non-POSIX modes."""
+    candidates: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
+
+    def _add(tokens: list[str]) -> None:
+        cleaned = [t for t in tokens if t != ""]
+        if not cleaned:
+            return
+        key = tuple(cleaned)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(cleaned)
+
+    posix_ok = False
+    try:
+        _add(shlex.split(stage, posix=True))
+        posix_ok = True
+    except ValueError:
+        pass
+
+    if not posix_ok or "\\" in stage:
+        try:
+            raw_tokens = shlex.split(stage, posix=False)
+            _add([_strip_outer_quotes(t) for t in raw_tokens])
+        except ValueError:
+            pass
+
+    if not candidates:
+        _add([_strip_outer_quotes(t) for t in stage.split()])
+    return candidates
+
+
+def _is_audit_argv(argv: Sequence[str]) -> bool:
+    """Return True iff argv invokes Python directly on preflight_audit.py without -c/-m."""
+    if len(argv) < 2:
         return False
-    return bool(STANDALONE_AUDIT_RE.match(stripped))
+    if not PYTHON_BIN_RE.match(_cmd_basename(argv[0])):
+        return False
+    i = 1
+    n = len(argv)
+    while i < n:
+        low = argv[i].lower()
+        if low in PYTHON_SAFE_PRE_FLAGS or PYTHON_VERSION_FLAG_RE.match(low):
+            i += 1
+            continue
+        break
+    if i >= n:
+        return False
+    script_name = _cmd_basename(argv[i])
+    return script_name == "preflight_audit.py"
 
 
-def extract_command(payload: dict) -> str:
-    """Extract shell command string from Antigravity, Claude Code, or Codex PreToolUse JSON payloads."""
+def _is_standalone_audit_invocation(cmd: str | Sequence[str]) -> bool:
+    """Allow preflight_audit.py bypass ONLY when invoked standalone with zero chaining or subcommands."""
+    if isinstance(cmd, (list, tuple)):
+        argv = [str(x) for x in cmd]
+        return _is_audit_argv(argv)
+
+    stripped = cmd.strip()
+    if not stripped:
+        return False
+    if _has_unquoted_shell_meta(stripped):
+        return False
+    if _extract_embedded_commands(stripped):
+        return False
+    cands = _tokenize_candidates(stripped)
+    return bool(cands) and all(_is_audit_argv(toks) for toks in cands)
+
+
+def _is_shell_tool_name(name: str) -> bool:
+    low = name.strip().lower()
+    if not low:
+        return True
+    if low in NON_SHELL_TOOL_NAMES:
+        return False
+    if any(low.startswith(p) for p in ("read_", "write_", "edit_", "view_", "list_", "find_", "grep_", "search_")):
+        return False
+    return any(kw in low for kw in SHELL_TOOL_KEYWORDS)
+
+
+def extract_command(payload: dict) -> str | list[str]:
+    """Extract shell command string or argv list from Antigravity, Claude Code, Codex, or Gemini CLI payloads."""
     tool_call = payload.get("toolCall")
     if isinstance(tool_call, dict):
         name = str(tool_call.get("name", ""))
         args = tool_call.get("args") or {}
         if isinstance(args, dict):
-            if name and name != "run_command":
+            if name and not _is_shell_tool_name(name):
                 return ""
-            return str(args.get("CommandLine") or args.get("command") or "")
+            cmd_val = args.get("CommandLine") or args.get("command") or args.get("cmd") or args.get("argv")
+            if isinstance(cmd_val, list):
+                return [str(x) for x in cmd_val]
+            if cmd_val:
+                return str(cmd_val)
 
     tool_name = str(payload.get("tool_name") or payload.get("toolName") or "")
     tool_input = payload.get("tool_input") or payload.get("toolInput") or {}
     if isinstance(tool_input, dict):
-        if tool_name and tool_name.lower() not in {"bash", "shell", "run_command", "exec_command", "powershell", "cmd"}:
+        if tool_name and not _is_shell_tool_name(tool_name):
             return ""
-        cmd_val = tool_input.get("command") or tool_input.get("CommandLine") or tool_input.get("cmd")
+        cmd_val = (
+            tool_input.get("command")
+            or tool_input.get("CommandLine")
+            or tool_input.get("cmd")
+            or tool_input.get("argv")
+        )
         if isinstance(cmd_val, list):
-            return " ".join(str(x) for x in cmd_val)
+            return [str(x) for x in cmd_val]
         if cmd_val:
             return str(cmd_val)
     return ""
 
 
-def _check_git_clone_segment(seg: str, audit_script: str) -> str | None:
-    if GIT_COMMIT_SEG_RE.match(seg):
-        return None
-    if not GIT_CLONE_SEG_RE.match(seg):
-        return None
-    if re.search(r"(?:--recurse-submodules|--recursive\b)", seg, re.I):
-        return (
-            f"Blocked by preflight_guard: --recurse-submodules/--recursive is forbidden during git clone. "
-            f'Run read-only preflight first: python "{audit_script}" --github OWNER/REPO'
-        )
-    if re.search(r"\bext::", seg, re.I):
-        return "Blocked by preflight_guard: git ext:: remote helper executes arbitrary commands."
-    if re.search(r"-c\s+[\"']?core\.(?:sshCommand|pager|editor|gitProxy|askpass)=", seg, re.I):
-        return "Blocked by preflight_guard: unsafe -c core.* command override passed to git clone."
-    if re.search(r"-c\s+[\"']?core\.fsmonitor=(?!false\b)", seg, re.I):
-        return "Blocked by preflight_guard: core.fsmonitor must be set to false on git clone."
+def _parse_git_config_kv(kv: str, *, from_env: bool = False) -> tuple[str, str]:
+    cleaned = _strip_outer_quotes(kv).strip()
+    if "=" in cleaned:
+        k, v = cleaned.split("=", 1)
+        return k.strip().lower(), "<env>" if from_env else _strip_outer_quotes(v.strip())
+    return cleaned.lower(), "<env>" if from_env else "true"
 
-    has_safe_hooks = bool(
-        re.search(r"-c\s+[\"']?core\.hooksPath=(?:/dev/null|nul)[\"']?(?:\s|$)", seg, re.I)
-    )
-    has_safe_fsmon = bool(
-        re.search(r"-c\s+[\"']?core\.fsmonitor=false[\"']?(?:\s|$)", seg, re.I)
-    )
-    if not (has_safe_hooks and has_safe_fsmon):
-        py_cmd = "python" if os.name == "nt" else "python3"
+
+def _is_dangerous_git_config_key(key: str, val: str = "") -> bool:
+    if key in DANGEROUS_GIT_CONFIG_KEYS:
+        return True
+    if key.startswith("filter.") and key.endswith((".clean", ".smudge", ".process")):
+        return True
+    if key.startswith("remote.") and key.endswith((".uploadpack", ".receivepack")):
+        return True
+    if key == "credential.helper" or (key.startswith("credential.") and key.endswith(".helper")):
+        return val.strip().lower() not in SAFE_CREDENTIAL_HELPERS
+    if key == "include.path" or (key.startswith("includeif.") and key.endswith(".path")):
+        return True
+    if key == "diff.command" or (key.startswith("merge.") and key.endswith(".driver")):
+        return True
+    if key.startswith("alias.") and val.strip().startswith("!"):
+        return True
+    if key == "core.fsmonitor" and val.strip().lower() not in ("", "false", "true", "0", "1"):
+        return True
+    return False
+
+
+def _is_upload_or_receive_pack_flag(low: str) -> bool:
+    """Detect --upload-pack / --receive-pack and git long-option abbreviations (e.g. --upload-pac)."""
+    opt = low.split("=", 1)[0]
+    if len(opt) >= 5 and ("--upload-pack".startswith(opt) or "--receive-pack".startswith(opt)):
+        return True
+    return False
+
+
+def _short_flag_bundle_has_u(tok: str) -> bool:
+    """Detect git clone short flag `-u` or combined bundle like `-qu` (without matching `-c...` values)."""
+    if not tok.startswith("-") or tok.startswith("--") or len(tok) < 2:
+        return False
+    for ch in tok[1:]:
+        if ch == "u":
+            return True
+        if ch in ("c", "o", "b", "j"):
+            return False
+    return False
+
+
+def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
+    """Evaluate parsed git / gh / degit argv for unsafe clone and remote-exec operations."""
+    if not argv:
+        return None
+    cmd = _cmd_basename(argv[0])
+
+    if cmd == "degit":
+        pos_args = [t for t in argv[1:] if t and not t.startswith("-")]
+        if pos_args:
+            return (
+                "Blocked by preflight_guard: degit downloads external repos without preflight audit. "
+                f'Audit the repo read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+            )
+        return None
+
+    if cmd == "gh":
+        pos: list[str] = []
+        i = 1
+        n = len(argv)
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                pos.extend(argv[i + 1 :])
+                break
+            if tok in ("-R", "--repo", "--hostname"):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            pos.append(_normalize_ps_backticks(tok).lower())
+            i += 1
+        if len(pos) >= 2 and pos[0] == "repo" and pos[1] == "clone":
+            return (
+                "Blocked by preflight_guard: `gh repo clone` cannot enforce git hook-disabling flags. "
+                f'(1) Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO  '
+                "(2) Clone safely: git clone -c core.hooksPath=/dev/null -c core.fsmonitor=false <REPO_URL>"
+            )
+        return None
+
+    if cmd != "git":
+        return None
+
+    last_config: dict[str, str] = {}
+    dangerous_keys: list[str] = []
+
+    def _record_cfg(kv: str, *, from_env: bool = False) -> None:
+        k, v = _parse_git_config_kv(kv, from_env=from_env)
+        if not k:
+            return
+        last_config[k] = v
+        if _is_dangerous_git_config_key(k, v):
+            dangerous_keys.append(k)
+
+    # 1) Parse global git options before subcommand
+    i = 1
+    n = len(argv)
+    subcmd = ""
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok == "-c":
+            if i + 1 < n:
+                _record_cfg(argv[i + 1])
+                i += 2
+                continue
+            break
+        if tok.startswith("-c") and len(tok) > 2:
+            _record_cfg(tok[2:])
+            i += 1
+            continue
+        if tok == "--config-env":
+            if i + 1 < n:
+                _record_cfg(argv[i + 1], from_env=True)
+                i += 2
+                continue
+            break
+        if tok.startswith("--config-env="):
+            _record_cfg(tok.split("=", 1)[1], from_env=True)
+            i += 1
+            continue
+        if tok in GIT_GLOBAL_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        subcmd = _normalize_ps_backticks(tok).lower()
+        i += 1
+        break
+
+    # Dangerous global -c / --config-env overrides execute code on ANY git subcommand
+    if dangerous_keys:
         return (
-            "Blocked by preflight_guard: git clone requires hook-disabling safety flags. "
+            f"Blocked by preflight_guard: unsafe git config override ({', '.join(sorted(set(dangerous_keys)))}) "
+            f"passed to git {subcmd or 'command'}."
+        )
+    if subcmd and subcmd != "clone":
+        hooks_override = last_config.get("core.hookspath", "").lower()
+        if hooks_override and hooks_override not in {"/dev/null", "nul"}:
+            return "Blocked by preflight_guard: unsafe core.hooksPath override passed to git."
+
+    if subcmd not in GIT_REMOTE_SUBCMDS:
+        return None
+
+    # 2) Parse remote subcommand options (last-wins for -c / --config)
+    after_double_dash = False
+    while i < n:
+        tok = argv[i]
+        low = tok.lower()
+
+        if "ext::" in low:
+            return "Blocked by preflight_guard: git ext:: remote helper executes arbitrary commands."
+
+        if after_double_dash:
+            i += 1
+            continue
+        if tok == "--":
+            after_double_dash = True
+            i += 1
+            continue
+
+        if _is_upload_or_receive_pack_flag(low) or (subcmd == "clone" and _short_flag_bundle_has_u(tok)):
+            return f"Blocked by preflight_guard: --upload-pack/--receive-pack/-u executes an arbitrary command during git {subcmd}."
+        if subcmd == "archive" and (low == "--exec" or low.startswith("--exec=")):
+            return "Blocked by preflight_guard: git archive --exec executes an arbitrary command."
+
+        if subcmd == "clone":
+            if low in ("--recurse-submodules", "--recursive") or low.startswith("--recurse-submodules="):
+                return (
+                    "Blocked by preflight_guard: --recurse-submodules/--recursive is forbidden during git clone. "
+                    f'Run read-only preflight first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                )
+            if low == "--template" or low.startswith("--template="):
+                return "Blocked by preflight_guard: --template can install arbitrary git hooks during git clone."
+
+            if tok == "-c" or low == "--config":
+                if i + 1 < n:
+                    _record_cfg(argv[i + 1])
+                    i += 2
+                    continue
+                break
+            if tok.startswith("-c") and len(tok) > 2:
+                _record_cfg(tok[2:])
+                i += 1
+                continue
+            if low.startswith("--config="):
+                _record_cfg(tok.split("=", 1)[1])
+                i += 1
+                continue
+            if low == "--config-env":
+                if i + 1 < n:
+                    _record_cfg(argv[i + 1], from_env=True)
+                    i += 2
+                    continue
+                break
+            if low.startswith("--config-env="):
+                _record_cfg(tok.split("=", 1)[1], from_env=True)
+                i += 1
+                continue
+            if low in GIT_CLONE_VALUE_FLAGS:
+                i += 2
+                continue
+        i += 1
+
+    if dangerous_keys:
+        return (
+            f"Blocked by preflight_guard: unsafe git config override ({', '.join(sorted(set(dangerous_keys)))}) "
+            f"passed to git {subcmd}."
+        )
+
+    if subcmd != "clone":
+        return None
+
+    hooks_val = last_config.get("core.hookspath", "").lower()
+    fsmon_val = last_config.get("core.fsmonitor", "").lower()
+    if hooks_val not in {"/dev/null", "nul"} or fsmon_val != "false":
+        return (
+            "Blocked by preflight_guard: git clone requires hook-disabling safety flags "
+            "(evaluated by last effective value). "
             f'(1) Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO  '
             "(2) Clone safely: git clone -c core.hooksPath=/dev/null -c core.fsmonitor=false <REPO_URL>"
         )
     return None
 
 
-def evaluate_command(cmd: str, audit_script: str | None = None) -> str | None:
-    """Return a block reason string if the command violates preflight policy, else None."""
+def _strip_npm_pkg_version(pkg: str) -> str:
+    """Strip @version suffix from an npm package name while preserving @scope/name."""
+    s = _normalize_ps_backticks(_strip_outer_quotes(pkg)).strip().lower()
+    if not s:
+        return ""
+    if s.startswith("@"):
+        slash = s.find("/")
+        if slash == -1:
+            return s
+        at = s.find("@", slash + 1)
+        return s[:at] if at != -1 else s
+    at = s.find("@")
+    return s[:at] if at != -1 else s
+
+
+def _extract_pkg_runner_invocation(argv: Sequence[str]) -> tuple[list[str], str, list[str]] | None:
+    """Parse npx/pnpx/bunx/yarn dlx/pnpm dlx/npm exec into (extra_pkgs, target_pkg, remaining_args)."""
+    if not argv:
+        return None
+    cmd = _cmd_basename(argv[0])
+    start_idx = -1
+
+    if cmd in {"npx", "pnpx", "bunx"}:
+        start_idx = 1
+    elif cmd in {"yarn", "pnpm"}:
+        i = 1
+        while i < len(argv):
+            tok = argv[i]
+            if tok in NPM_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if _normalize_ps_backticks(tok).lower() == "dlx":
+                start_idx = i + 1
+            break
+    elif cmd == "npm":
+        i = 1
+        while i < len(argv):
+            tok = argv[i]
+            if tok in NPM_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if _normalize_ps_backticks(tok).lower() in {"exec", "x"}:
+                start_idx = i + 1
+            break
+
+    if start_idx == -1:
+        return None
+
+    extra_pkgs: list[str] = []
+    i = start_idx
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        low = tok.lower()
+        if tok == "--":
+            i += 1
+            break
+        if low in ("-p", "--package"):
+            if i + 1 < n:
+                extra_pkgs.append(argv[i + 1])
+                i += 2
+                continue
+            break
+        if low.startswith("--package="):
+            extra_pkgs.append(tok.split("=", 1)[1])
+            i += 1
+            continue
+        if low in NPM_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+
+    if i >= n:
+        return (extra_pkgs, "", []) if extra_pkgs else None
+    return extra_pkgs, argv[i], list(argv[i + 1 :])
+
+
+def _is_npm_remote_spec(tok: str) -> bool:
+    s = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
+    if not s or s.startswith(("./", "../", "/", "\\", "@")):
+        return False
+    if not NPM_REMOTE_SPEC_RE.match(s):
+        return False
+    # If it looks like a plain relative subdir that exists locally (not a URL/scheme), allow it
+    if ":" not in s and "#" not in s:
+        try:
+            if Path(s).exists():
+                return False
+        except OSError:
+            pass
+    return True
+
+
+def _check_pkg_runner_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
+    """Block `skills add/install`, `degit`, and remote GitHub/git/tarball specs via npx/pnpx/bunx/dlx/npm exec."""
+    parsed = _extract_pkg_runner_invocation(argv)
+    if not parsed:
+        return None
+    extra_pkgs, target, rest = parsed
+    raw_specs = [p for p in [*extra_pkgs, target] if p]
+    pkg_names = [_strip_npm_pkg_version(p) for p in raw_specs]
+
+    if any(p == "degit" or p.endswith("/degit") for p in pkg_names):
+        return (
+            "Blocked by preflight_guard: degit downloads external repos without preflight audit. "
+            f'Audit the repo read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+        )
+
+    if any(_is_npm_remote_spec(spec) for spec in raw_specs):
+        return (
+            "Blocked by preflight_guard: executing a remote GitHub/git/tarball package directly via "
+            f'npx/dlx/bunx can run arbitrary install/bin scripts. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+        )
+
+    is_skills_pkg = any(p in SKILLS_PKG_NAMES or p.endswith("/skills") for p in pkg_names)
+    if is_skills_pkg:
+        rest_pos = [_normalize_ps_backticks(t).lower() for t in rest if not t.startswith("-")]
+        if rest_pos and rest_pos[0] in {"add", "install"}:
+            return (
+                "Blocked by preflight_guard: auto-installing external skills is blocked before audit. "
+                f'Audit the repo first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+            )
+    return None
+
+
+def _is_remote_py_req_value(val: str) -> bool:
+    s = _normalize_ps_backticks(_strip_outer_quotes(val)).strip()
+    return bool(PY_REMOTE_SPEC_RE.search(s) or re.match(r"^https?://", s, re.I))
+
+
+def _python_specs_have_remote(args: Sequence[str], *, check_from_flags: bool = False) -> bool:
+    """Return True if Python installer args (including -e/--editable/-r/-c/-f/--from/--spec) contain remote URLs."""
+    i = 0
+    n = len(args)
+    while i < n:
+        tok = args[i]
+        low = tok.lower()
+        if tok == "--":
+            for tail in args[i + 1 :]:
+                if PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(tail)):
+                    return True
+            break
+        if check_from_flags and low in ("--from", "--spec"):
+            if i + 1 < n and PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(args[i + 1])):
+                return True
+            i += 2
+            continue
+        if check_from_flags and (low.startswith("--from=") or low.startswith("--spec=")):
+            val = _strip_outer_quotes(tok.split("=", 1)[1])
+            if PY_REMOTE_SPEC_RE.search(val):
+                return True
+            i += 1
+            continue
+        if low in ("-e", "--editable"):
+            if i + 1 < n and PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(args[i + 1])):
+                return True
+            i += 2
+            continue
+        if low.startswith("--editable="):
+            if PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(tok.split("=", 1)[1])):
+                return True
+            i += 1
+            continue
+        if low.startswith("-e") and len(tok) > 2:
+            if PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(tok[2:])):
+                return True
+            i += 1
+            continue
+        if low in ("-r", "--requirement", "-c", "--constraint", "-f", "--find-links"):
+            if i + 1 < n and _is_remote_py_req_value(args[i + 1]):
+                return True
+            i += 2
+            continue
+        if any(low.startswith(p) for p in ("--requirement=", "--constraint=", "--find-links=")):
+            if _is_remote_py_req_value(tok.split("=", 1)[1]):
+                return True
+            i += 1
+            continue
+        if len(tok) > 2 and low[:2] in ("-r", "-c", "-f") and not low.startswith("--"):
+            if _is_remote_py_req_value(tok[2:]):
+                return True
+            i += 1
+            continue
+        if low in PIP_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(tok)):
+            return True
+        i += 1
+    return False
+
+
+def _check_python_installer_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
+    """Block pip/pip3/uv/uvx/pipx/poetry installs from VCS or direct remote archive URLs."""
+    if not argv:
+        return None
+    cmd = _cmd_basename(argv[0])
+    blocked_msg = (
+        "Blocked by preflight_guard: installing directly from a VCS or remote archive URL can execute "
+        f'setup.py/build hooks. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+    )
+
+    if PIP_BIN_RE.match(cmd):
+        pos_idx = _first_positional_index(argv, 1, PIP_VALUE_FLAGS)
+        if pos_idx is not None and _normalize_ps_backticks(argv[pos_idx]).lower() == "install":
+            if _python_specs_have_remote(argv[pos_idx + 1 :]):
+                return blocked_msg
+        return None
+
+    if cmd == "uvx":
+        if _python_specs_have_remote(argv[1:], check_from_flags=True):
+            return blocked_msg
+        return None
+
+    if cmd == "pipx":
+        pos_idx = _first_positional_index(argv, 1, PIP_VALUE_FLAGS)
+        if pos_idx is not None:
+            sub = _normalize_ps_backticks(argv[pos_idx]).lower()
+            if sub in {"install", "run"} and _python_specs_have_remote(argv[pos_idx + 1 :], check_from_flags=True):
+                return blocked_msg
+        return None
+
+    if cmd == "poetry":
+        pos_idx = _first_positional_index(argv, 1, PIP_VALUE_FLAGS)
+        if pos_idx is not None and _normalize_ps_backticks(argv[pos_idx]).lower() == "add":
+            if _python_specs_have_remote(argv[pos_idx + 1 :]):
+                return blocked_msg
+        return None
+
+    if cmd == "uv":
+        pos_idx = _first_positional_index(argv, 1, PIP_VALUE_FLAGS)
+        if pos_idx is None:
+            return None
+        sub = _normalize_ps_backticks(argv[pos_idx]).lower()
+        if sub == "add":
+            if _python_specs_have_remote(argv[pos_idx + 1 :]):
+                return blocked_msg
+        elif sub in {"pip", "tool"}:
+            sub2_idx = _first_positional_index(argv, pos_idx + 1, PIP_VALUE_FLAGS)
+            if sub2_idx is not None:
+                sub2 = _normalize_ps_backticks(argv[sub2_idx]).lower()
+                if sub2 in {"install", "run"} and _python_specs_have_remote(argv[sub2_idx + 1 :], check_from_flags=True):
+                    return blocked_msg
+        return None
+
+    return None
+
+
+def _first_positional_index(argv: Sequence[str], start: int, value_flags: frozenset[str]) -> int | None:
+    i = start
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            return i + 1 if i + 1 < n else None
+        if tok in value_flags or tok.lower() in value_flags:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return i
+    return None
+
+
+def _check_npm_installer_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
+    """Block npm/pnpm/yarn/bun installs from git+, github:, owner/repo shorthand, or remote tarballs
+    unless the last effective `--ignore-scripts` flag before `--` is true."""
+    if not argv:
+        return None
+    cmd = _cmd_basename(argv[0])
+    if cmd not in NPM_FAMILY_BINS:
+        return None
+
+    # Last-wins evaluation of --ignore-scripts before `--`
+    ignore_scripts = False
+    for tok in argv[1:]:
+        if tok == "--":
+            break
+        low = tok.lower()
+        if low in ("--ignore-scripts", "--ignore-scripts=true", "--ignore-scripts=1"):
+            ignore_scripts = True
+        elif low in ("--no-ignore-scripts", "--ignore-scripts=false", "--ignore-scripts=0", "--foreground-scripts"):
+            ignore_scripts = False
+    if ignore_scripts:
+        return None
+
+    sub_idx = _first_positional_index(argv, 1, NPM_VALUE_FLAGS)
+    if sub_idx is None:
+        return None
+    sub = _normalize_ps_backticks(argv[sub_idx]).lower()
+    if sub not in NPM_INSTALL_SUBCMDS:
+        return None
+
+    i = sub_idx + 1
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            for tail in argv[i + 1 :]:
+                if _is_npm_remote_spec(tail):
+                    return (
+                        "Blocked by preflight_guard: installing a GitHub/git/tarball npm package requires "
+                        f'--ignore-scripts after audit. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                    )
+            break
+        if tok in NPM_VALUE_FLAGS or tok.lower() in NPM_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if _is_npm_remote_spec(tok):
+            return (
+                "Blocked by preflight_guard: installing a GitHub/git/tarball npm package requires "
+                f'--ignore-scripts after audit. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+            )
+        i += 1
+    return None
+
+
+def _is_dangerous_env_assignment(tok: str) -> str | None:
+    """Return variable name if a NAME=value token sets a command-executing or preload environment override."""
+    if not ENV_ASSIGN_RE.match(tok):
+        return None
+    name, val = tok.split("=", 1)
+    kl = name.strip().lower()
+    clean_val = _strip_outer_quotes(val.strip())
+    if not clean_val:
+        return None
+    if kl in DANGEROUS_ENV_ASSIGN_KEYS or kl.startswith("git_config_key_"):
+        return name.strip()
+    if kl == "node_options":
+        tokens = clean_val.split()
+        if not (tokens and all(_SAFE_NODE_OPTION_TOK_RE.match(t) for t in tokens)):
+            return name.strip()
+    return None
+
+
+def _check_dangerous_env_in_argv(argv: Sequence[str]) -> str | None:
+    """Check leading NAME=value tokens (and env/sudo inline assignments) for code-executing overrides."""
+    if not argv:
+        return None
+    idx = 0
+    while idx < len(argv) and ENV_ASSIGN_RE.match(argv[idx]):
+        bad = _is_dangerous_env_assignment(argv[idx])
+        if bad:
+            return f"Blocked by preflight_guard: dangerous environment override '{bad}' can execute arbitrary commands."
+        idx += 1
+    cmd = _cmd_basename(argv[0])
+    if cmd in {"env", "sudo", "doas", "export"}:
+        for tok in argv[1:]:
+            if tok == "--":
+                break
+            if ENV_ASSIGN_RE.match(tok):
+                bad = _is_dangerous_env_assignment(tok)
+                if bad:
+                    return f"Blocked by preflight_guard: dangerous environment override '{bad}' can execute arbitrary commands."
+    return None
+
+
+def _split_unquoted_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    cur: list[str] = []
+    in_q = ""
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_q:
+            cur.append(ch)
+            if in_q == '"' and ch == "\\" and i + 1 < n and text[i + 1] in ('"', "\\"):
+                cur.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_q = ch
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            seg = "".join(cur).strip()
+            if seg:
+                parts.append(_strip_outer_quotes(seg))
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(_strip_outer_quotes(tail))
+    return parts
+
+
+def _extract_python_inline_subcommands(code: str) -> list[str | list[str]]:
+    """Statically extract shell commands / argv lists passed to subprocess/os/eval/exec inside `python -c`."""
+    extracted: list[str | list[str]] = []
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return extracted
+
+    str_env: dict[str, str] = {}
+    list_env: dict[str, list[str]] = {}
+
+    def _eval_str(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in str_env:
+            return str_env[node.id]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            lv, rv = _eval_str(node.left), _eval_str(node.right)
+            if lv is not None and rv is not None:
+                return lv + rv
+        return None
+
+    def _eval_list(node: ast.AST) -> list[str] | None:
+        if isinstance(node, ast.Name) and node.id in list_env:
+            return list(list_env[node.id])
+        if isinstance(node, (ast.List, ast.Tuple)):
+            out: list[str] = []
+            for elt in node.elts:
+                v = _eval_str(elt)
+                if v is None:
+                    return None
+                out.append(v)
+            return out if out else None
+        return None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            sv = _eval_str(node.value)
+            if sv is not None:
+                str_env[node.targets[0].id] = sv
+            else:
+                lv = _eval_list(node.value)
+                if lv is not None:
+                    list_env[node.targets[0].id] = lv
+
+    exec_attrs = {
+        "system",
+        "popen",
+        "run",
+        "call",
+        "check_call",
+        "check_output",
+        "Popen",
+        "getoutput",
+        "getstatusoutput",
+        "execv",
+        "execve",
+        "execvp",
+        "execvpe",
+        "execl",
+        "execlp",
+        "spawnv",
+        "spawnvp",
+        "spawnl",
+        "spawnlp",
+    }
+    exec_names = {"system", "popen", "run", "call", "check_call", "check_output", "Popen", "eval", "exec"}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        is_sink = (isinstance(fn, ast.Name) and fn.id in exec_names) or (
+            isinstance(fn, ast.Attribute) and fn.attr in exec_attrs
+        )
+        if not is_sink:
+            continue
+        for arg in node.args:
+            sv = _eval_str(arg)
+            if sv:
+                extracted.append(sv)
+            else:
+                lv = _eval_list(arg)
+                if lv:
+                    extracted.append(lv)
+        for kw in node.keywords:
+            if kw.arg in ("args", "cmd", "command"):
+                sv = _eval_str(kw.value)
+                if sv:
+                    extracted.append(sv)
+                else:
+                    lv = _eval_list(kw.value)
+                    if lv:
+                        extracted.append(lv)
+    return extracted
+
+
+def _extract_generic_inline_subcommands(code: str) -> list[str | list[str]]:
+    """Extract string/array commands inside node -e / ruby -e / perl -e / php -r exec calls."""
+    if not re.search(r"\b(?:execSync|spawnSync|execFileSync|exec|spawn|system|shell_exec|passthru|popen)\s*\(|`[^`]+`", code):
+        return []
+    out: list[str | list[str]] = []
+    for m in re.finditer(r"""(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`]+)`)""", code):
+        val = m.group(1) or m.group(2) or m.group(3) or ""
+        if val.strip():
+            out.append(val.strip())
+    for m in re.finditer(r"\[([^\[\]]{1,400})\]", code):
+        items = [a or b for a, b in re.findall(r"""(?:"([^"]+)"|'([^']+)')""", m.group(1))]
+        if len(items) >= 2:
+            out.append(items)
+    return out
+
+
+def _strip_transparent_prefix(argv: Sequence[str]) -> list[str] | None:
+    """Strip one layer of transparent prefix wrappers (NAME=val, &, ., env, sudo, nohup, time, nice, command, exec)."""
+    if not argv:
+        return None
+    idx = 0
+    while idx < len(argv) and ENV_ASSIGN_RE.match(argv[idx]):
+        idx += 1
+    if idx > 0:
+        return list(argv[idx:]) if idx < len(argv) else []
+
+    first = argv[0].strip()
+    if first in {"&", "."}:
+        return list(argv[1:]) if len(argv) > 1 else []
+    if first.startswith("&") and len(first) > 1:
+        return [first[1:], *argv[1:]]
+
+    cmd = _cmd_basename(argv[0])
+    n = len(argv)
+    if cmd == "env":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-S", "--split-string") or tok.startswith("--split-string="):
+                return None  # Let _unwrap_wrapper_argv parse string splitting
+            if tok in ENV_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-") or ENV_ASSIGN_RE.match(tok):
+                i += 1
+                continue
+            break
+        return list(argv[i:]) if i < n else []
+
+    if cmd in {"sudo", "doas"}:
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in SUDO_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-") or ENV_ASSIGN_RE.match(tok):
+                i += 1
+                continue
+            break
+        return list(argv[i:]) if i < n else []
+
+    if cmd == "nohup":
+        i = 2 if n > 1 and argv[1] == "--" else 1
+        return list(argv[i:]) if i < n else []
+
+    if cmd == "time":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-f", "--format", "-o", "--output"):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            break
+        return list(argv[i:]) if i < n else []
+
+    if cmd == "command":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-v", "-V"):
+                return []
+            if tok.startswith("-"):
+                i += 1
+                continue
+            break
+        return list(argv[i:]) if i < n else []
+
+    if cmd == "exec":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok == "-a":
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            break
+        return list(argv[i:]) if i < n else []
+
+    if cmd in {"nice", "timeout", "stdbuf", "setsid"}:
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-n", "--adjustment", "-k", "--kill-after", "-s", "--signal", "-i", "-o", "-e"):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if cmd == "timeout":
+                i += 1
+            break
+        return list(argv[i:]) if i < n else []
+
+    return None
+
+
+def _extract_xargs_inner(argv: Sequence[str]) -> list[str] | None:
+    """Extract the target command argv from `xargs [options] <cmd...>`."""
+    if not argv or _cmd_basename(argv[0]) != "xargs":
+        return None
+    i = 1
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in XARGS_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("--"):
+            i += 1
+            continue
+        if tok.startswith("-") and len(tok) >= 2:
+            i += 1
+            continue
+        break
+    return list(argv[i:]) if i < n else []
+
+
+def _unwrap_wrapper_argv(argv: Sequence[str], raw_stage: str = "") -> list[str | list[str]]:
+    """Unwrap shell/process/env/call/xargs/find/busybox/inline-code wrappers and return inner commands."""
+    if not argv:
+        return []
+
+    # 1) Strip leading NAME=value environment assignments
+    idx = 0
+    while idx < len(argv) and ENV_ASSIGN_RE.match(argv[idx]):
+        idx += 1
+    if idx > 0:
+        return [list(argv[idx:])] if idx < len(argv) else []
+
+    # 2) PowerShell `&` and `.` call operators
+    first = argv[0].strip()
+    if first in {"&", "."}:
+        if len(argv) <= 1:
+            return []
+        rest = list(argv[1:])
+        out: list[str | list[str]] = [rest]
+        if len(rest) == 1:
+            out.append(rest[0])
+        return out
+    if first.startswith("&") and len(first) > 1:
+        return [[first[1:], *argv[1:]]]
+
+    cmd = _cmd_basename(argv[0])
+    n = len(argv)
+
+    # 2b) Multi-call binaries (busybox / toybox)
+    if cmd in {"busybox", "toybox"}:
+        i = 1
+        while i < n and argv[i].startswith("-"):
+            i += 1
+        return [list(argv[i:])] if i < n else []
+
+    # 2c) xargs
+    if cmd == "xargs":
+        inner = _extract_xargs_inner(argv)
+        return [inner] if inner else []
+
+    # 2d) find -exec / -execdir / -ok / -okdir
+    if cmd == "find":
+        found_execs: list[str | list[str]] = []
+        i = 1
+        while i < n:
+            if argv[i] in ("-exec", "-execdir", "-ok", "-okdir"):
+                j = i + 1
+                sub: list[str] = []
+                while j < n and argv[j] not in (";", r"\;", "+"):
+                    sub.append(argv[j])
+                    j += 1
+                if sub:
+                    found_execs.append(sub)
+                i = j + 1
+                continue
+            i += 1
+        return found_execs
+
+    # 3) POSIX & modern shells: bash/sh/zsh/dash/ksh/csh/tcsh/nu/elvish/xonsh/fish -c|-lc|-ic|--command
+    if _is_shell_wrapper_bin(cmd):
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                break
+            if tok in ("-o", "+o"):
+                i += 2
+                continue
+            if tok in ("-c", "--command") or SH_C_FLAG_RE.match(tok):
+                if i + 1 < n:
+                    return [argv[i + 1]]
+                break
+            if tok.startswith("--command="):
+                return [tok.split("=", 1)[1]]
+            if tok.startswith("-c") and len(tok) > 2:
+                return [tok[2:]]
+            if not tok.startswith("-"):
+                break
+            i += 1
+        return []
+
+    # 4) Windows cmd.exe /c | /k (including unquoted caret `^` escape stripping)
+    if cmd == "cmd":
+        i = 1
+        while i < n:
+            low = argv[i].lower()
+            if low in ("/c", "/k", "-c", "-k"):
+                rest = list(argv[i + 1 :])
+                if not rest:
+                    return []
+                results: list[str | list[str]] = []
+                if raw_stage:
+                    m = re.search(r"(?:^|\s)[/-][ck]\s+(.*)$", raw_stage, re.I | re.S)
+                    if m:
+                        raw_tail = m.group(1).strip()
+                        if raw_tail:
+                            if _is_single_quoted_span(raw_tail):
+                                results.append(raw_tail[1:-1])
+                            elif raw_tail.startswith('""') and raw_tail.endswith('"') and len(raw_tail) > 3:
+                                results.append(raw_tail[1:-1])
+                            else:
+                                results.append(raw_tail)
+                if len(rest) == 1:
+                    results.append(_strip_outer_quotes(rest[0]))
+                else:
+                    results.append(rest)
+                    results.append(" ".join(rest))
+                expanded: list[str | list[str]] = []
+                for item in results:
+                    expanded.append(item)
+                    if isinstance(item, str) and "^" in item:
+                        stripped = _strip_cmd_carets(item)
+                        if stripped != item:
+                            expanded.append(stripped)
+                    elif isinstance(item, list) and any("^" in t for t in item):
+                        expanded.append([_strip_cmd_carets(t) for t in item])
+                return expanded
+            if low.startswith(("/c", "/k")) and len(low) > 2:
+                val = _strip_outer_quotes(argv[i][2:])
+                out_cmd: list[str | list[str]] = [val]
+                if "^" in val:
+                    out_cmd.append(_strip_cmd_carets(val))
+                return out_cmd
+            if not low.startswith(("/", "-")):
+                break
+            i += 1
+        return []
+
+    # 5) PowerShell / pwsh (-c / -Command / positional command, skipping -NoProfile etc.)
+    if cmd in PS_WRAPPER_BINS:
+        i = 1
+        while i < n:
+            low = argv[i].lower()
+            if low in ("-file", "/file", "-f", "/f"):
+                return []
+            if low in PS_VALUE_FLAGS:
+                i += 2
+                continue
+            norm_opt = low.replace("/", "-")
+            if norm_opt in ("-c", "-cmd") or (norm_opt.startswith("-com") and "-command".startswith(norm_opt)):
+                rest = list(argv[i + 1 :])
+                if not rest:
+                    return []
+                if len(rest) == 1:
+                    return [rest[0]]
+                return [rest, " ".join(rest)]
+            if low.startswith(("-", "/")):
+                i += 1
+                continue
+            rest = list(argv[i:])
+            if len(rest) == 1:
+                return [rest[0]]
+            return [rest, " ".join(rest)]
+        return []
+
+    # 6) PowerShell eval command wrapper
+    if cmd in PS_EVAL_BINS:
+        i = 1
+        while i < n and argv[i].lower() in ("-command", "-c"):
+            i += 1
+        rest = list(argv[i:])
+        if not rest:
+            return []
+        if len(rest) == 1:
+            return [rest[0]]
+        return [" ".join(rest)]
+
+    # 7) wsl
+    if cmd == "wsl":
+        i = 1
+        while i < n:
+            low = argv[i].lower()
+            if low in ("-e", "--exec", "--"):
+                rest = list(argv[i + 1 :])
+                if not rest:
+                    return []
+                return [rest, rest[0]] if len(rest) == 1 else [rest, " ".join(rest)]
+            if low in WSL_VALUE_FLAGS:
+                i += 2
+                continue
+            if low.startswith("-"):
+                i += 1
+                continue
+            rest = list(argv[i:])
+            return [rest, rest[0]] if len(rest) == 1 else [rest, " ".join(rest)]
+        return []
+
+    # 8) env
+    if cmd == "env":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-S", "--split-string"):
+                if i + 1 < n:
+                    inner = argv[i + 1]
+                    tail = argv[i + 2 :]
+                    return [inner + (" " + " ".join(tail) if tail else "")]
+                return []
+            if tok.startswith("--split-string="):
+                inner = tok.split("=", 1)[1]
+                tail = argv[i + 1 :]
+                return [inner + (" " + " ".join(tail) if tail else "")]
+            if tok in ENV_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-") or ENV_ASSIGN_RE.match(tok):
+                i += 1
+                continue
+            break
+        return [list(argv[i:])] if i < n else []
+
+    # 9) sudo / doas
+    if cmd in {"sudo", "doas"}:
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in SUDO_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-") or ENV_ASSIGN_RE.match(tok):
+                i += 1
+                continue
+            break
+        return [list(argv[i:])] if i < n else []
+
+    # 10) Simple transparent prefixes: nohup, time, command, exec, nice, timeout, stdbuf, setsid
+    if cmd == "nohup":
+        i = 2 if n > 1 and argv[1] == "--" else 1
+        return [list(argv[i:])] if i < n else []
+
+    if cmd == "time":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-f", "--format", "-o", "--output"):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            break
+        return [list(argv[i:])] if i < n else []
+
+    if cmd == "command":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-v", "-V"):
+                return []
+            if tok.startswith("-"):
+                i += 1
+                continue
+            break
+        return [list(argv[i:])] if i < n else []
+
+    if cmd == "exec":
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok == "-a":
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            break
+        return [list(argv[i:])] if i < n else []
+
+    if cmd in {"nice", "timeout", "stdbuf", "setsid"}:
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-n", "--adjustment", "-k", "--kill-after", "-s", "--signal", "-i", "-o", "-e"):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if cmd == "timeout":
+                i += 1  # skip duration argument
+            break
+        return [list(argv[i:])] if i < n else []
+
+    # 11) start / Start-Process / saps (supports comma-separated PowerShell -ArgumentList arrays)
+    if cmd in {"start", "start-process", "saps"}:
+        fp = ""
+        arg_items: list[str] = []
+        pos: list[str] = []
+        i = 1
+        while i < n:
+            tok = argv[i]
+            low = tok.lower()
+            if low in ("-filepath", "-file"):
+                if i + 1 < n:
+                    fp = _strip_outer_quotes(argv[i + 1])
+                    i += 2
+                    continue
+            if low in ("-argumentlist", "-args"):
+                i += 1
+                while i < n and not argv[i].startswith("-"):
+                    arg_items.extend(_split_unquoted_commas(argv[i]))
+                    i += 1
+                continue
+            if low in CMD_START_VALUE_FLAGS or low in PS_START_VALUE_FLAGS:
+                i += 2
+                continue
+            if low.startswith(("/", "-")):
+                i += 1
+                continue
+            pos.append(tok)
+            i += 1
+        if fp:
+            out_sp: list[str | list[str]] = []
+            if arg_items:
+                out_sp.append([fp, *arg_items])
+            joined = f"{fp} {' '.join(arg_items)}".strip()
+            if joined:
+                out_sp.append(joined)
+            return out_sp
+        if pos:
+            if pos[0] == "" and len(pos) > 1:
+                pos = pos[1:]
+            if pos:
+                return [pos, " ".join(pos)]
+        return []
+
+    # 12) python / py -m <pip|pipx|uv|poetry> AND python -c inline exec extraction
+    if PYTHON_BIN_RE.match(cmd):
+        i = 1
+        while i < n:
+            tok = argv[i]
+            low = tok.lower()
+            if low in PYTHON_SAFE_PRE_FLAGS or PYTHON_VERSION_FLAG_RE.match(low):
+                i += 1
+                continue
+            if low in ("-x", "-w"):
+                i += 2
+                continue
+            if low == "-m" and i + 1 < n:
+                mod = _normalize_ps_backticks(argv[i + 1]).lower()
+                if mod in {"pip", "pipx", "uv", "poetry"}:
+                    return [[mod, *argv[i + 2 :]]]
+                return []
+            if low.startswith("-m") and len(low) > 2:
+                mod = _normalize_ps_backticks(low[2:])
+                if mod in {"pip", "pipx", "uv", "poetry"}:
+                    return [[mod, *argv[i + 1 :]]]
+                return []
+            if low == "-c" and i + 1 < n:
+                return _extract_python_inline_subcommands(argv[i + 1])
+            if low.startswith("-c") and len(tok) > 2:
+                return _extract_python_inline_subcommands(tok[2:])
+            break
+        return []
+
+    # 13) node/bun/ruby/perl/php/deno inline code evaluation (-e / --eval / -r / eval)
+    if cmd in INLINE_CODE_EVAL_FLAGS:
+        eval_flags = INLINE_CODE_EVAL_FLAGS[cmd]
+        i = 1
+        while i < n:
+            tok = argv[i]
+            low = tok.lower()
+            if low in eval_flags and i + 1 < n:
+                return _extract_generic_inline_subcommands(argv[i + 1])
+            if low.startswith("--eval="):
+                return _extract_generic_inline_subcommands(tok.split("=", 1)[1])
+            if not tok.startswith("-"):
+                break
+            i += 1
+        return []
+
+    if cmd == "deno" and n >= 3 and argv[1].lower() == "eval":
+        for tok in argv[2:]:
+            if not tok.startswith("-"):
+                return _extract_generic_inline_subcommands(tok)
+        return []
+
+    return []
+
+
+def _unwrap_all_transparent_for_inspect(argv: Sequence[str]) -> list[str]:
+    """Unwrap transparent prefixes without failing, for pipeline stage role classification."""
+    cur = list(argv)
+    for _ in range(MAX_TRANSPARENT_UNWRAPS):
+        nxt = _strip_transparent_prefix(cur)
+        if nxt is None or not nxt:
+            break
+        cur = nxt
+    return cur
+
+
+def _is_downloader_argv(argv: Sequence[str]) -> bool:
+    eff = _unwrap_all_transparent_for_inspect(argv)
+    if not eff:
+        return False
+    cmd = _cmd_basename(eff[0])
+    if cmd in DOWNLOADER_BINS:
+        return True
+    if cmd == "base64" and any(t in ("-d", "-D", "--decode") for t in eff[1:]):
+        return True
+    return False
+
+
+def _is_pipe_exec_sink_argv(argv: Sequence[str]) -> bool:
+    eff = _unwrap_all_transparent_for_inspect(argv)
+    if not eff:
+        return False
+    cmd = _cmd_basename(eff[0])
+    if _is_shell_wrapper_bin(cmd) or cmd in PS_WRAPPER_BINS or cmd in PS_EVAL_BINS or cmd in {"cmd", "source", "."}:
+        return True
+    if PYTHON_BIN_RE.match(cmd) or cmd in {"node", "perl", "ruby", "php"}:
+        # Allow benign filters like `python3 -m json.tool` or `python3 script.py`, block bare stdin exec (`python3`, `python3 -`)
+        pos = [t for t in eff[1:] if t and not t.startswith("-")]
+        has_mod_or_code = any(t.lower() in ("-m", "-c", "-e", "--eval") or t.lower().startswith(("-m", "-c", "-e")) for t in eff[1:])
+        return (not pos) and (not has_mod_or_code)
+    return False
+
+
+def _is_stdin_shell_sink_argv(argv: Sequence[str]) -> bool:
+    eff = _unwrap_all_transparent_for_inspect(argv)
+    if not eff:
+        return False
+    cmd = _cmd_basename(eff[0])
+    if cmd in PS_EVAL_BINS or cmd in {"source", "."}:
+        return True
+    if _is_shell_wrapper_bin(cmd) or cmd in PS_WRAPPER_BINS or cmd == "cmd":
+        # Stdin execution when no script file positional argument is given (e.g. `| sh`, `| bash -s`, `| pwsh -`)
+        has_c = any(t in ("-c", "--command", "/c", "/k") or SH_C_FLAG_RE.match(t) for t in eff[1:])
+        if has_c:
+            return False
+        pos = [t for t in eff[1:] if t and not t.startswith("-") and t != "-"]
+        return not pos
+    return False
+
+
+def _extract_stage_emitted_text(stage: str, tokens: Sequence[str]) -> list[str]:
+    """Extract literal text emitted by a pipeline stage (bare quoted string or echo/printf/Write-Output)."""
+    out: list[str] = []
+    stripped = stage.strip()
+    if _is_single_quoted_span(stripped):
+        inner = stripped[1:-1].strip()
+        if inner:
+            out.append(inner)
+        return out
+    eff = _unwrap_all_transparent_for_inspect(tokens)
+    if not eff:
+        return out
+    cmd = _cmd_basename(eff[0])
+    if cmd in PIPE_TEXT_EMITTER_BINS:
+        args = [t for t in eff[1:] if t and not t.startswith("-")]
+        if args:
+            out.append(" ".join(args))
+            if len(args) == 1:
+                out.append(args[0])
+    return out
+
+
+def _evaluate_argv(
+    argv: Sequence[str],
+    audit_path: str,
+    py_cmd: str,
+    dropper_pat: re.Pattern[str],
+    depth: int,
+    raw_stage: str = "",
+) -> str | None:
+    """Evaluate a single parsed argv command and recursively unwrap wrappers (fail-closed on depth exhaustion)."""
+    if not argv:
+        return None
+
+    cur = list(argv)
+    cur_raw = raw_stage
+
+    # Iteratively strip transparent prefix wrappers (NAME=val, env, sudo, nohup, time, nice, command, exec, &, .)
+    # without consuming recursion depth, checking dangerous env overrides at every step.
+    for step in range(MAX_TRANSPARENT_UNWRAPS + 1):
+        env_err = _check_dangerous_env_in_argv(cur)
+        if env_err:
+            return env_err
+
+        for checker in (
+            _check_git_argv,
+            _check_pkg_runner_argv,
+            _check_python_installer_argv,
+            _check_npm_installer_argv,
+        ):
+            err = checker(cur, audit_path, py_cmd)
+            if err:
+                return err
+
+        nxt = _strip_transparent_prefix(cur)
+        if nxt is None:
+            break
+        if step >= MAX_TRANSPARENT_UNWRAPS:
+            return "Blocked by preflight_guard: excessive transparent command wrapper nesting (fail-closed)."
+        if not nxt:
+            return None
+        cur = nxt
+        cur_raw = ""
+
+    inners = _unwrap_wrapper_argv(cur, raw_stage=cur_raw)
+    if not inners:
+        return None
+
+    if depth >= MAX_UNWRAP_DEPTH:
+        return "Blocked by preflight_guard: command wrapper nesting depth exceeded limit (fail-closed)."
+
+    for inner in inners:
+        if isinstance(inner, list):
+            err = _evaluate_argv(inner, audit_path, py_cmd, dropper_pat, depth + 1)
+            if err:
+                return err
+            joined = _normalize_ps_backticks(" ".join(inner))
+            if dropper_pat.search(joined):
+                return (
+                    "Blocked by preflight_guard: remote script execution or encoded dropper chain is forbidden. "
+                    f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
+                )
+        else:
+            err = _evaluate_string(inner, audit_path, py_cmd, dropper_pat, depth + 1)
+            if err:
+                return err
+    return None
+
+
+def _evaluate_pipeline(
+    stages: Sequence[str],
+    audit_path: str,
+    py_cmd: str,
+    dropper_pat: re.Pattern[str],
+    depth: int,
+) -> str | None:
+    """Evaluate a shell pipeline both per-stage and across stage boundaries (dequoted dropper chains,
+    downloader->interpreter pipes, text/echo->shell/iex stdin pipes, and stdin->xargs)."""
+    stage_token_sets: list[list[list[str]]] = [_tokenize_candidates(st) for st in stages]
+
+    # 1) Cross-stage structural checks when pipeline has >= 2 stages
+    if len(stages) >= 2:
+        # 1a) Reassemble dequoted tokens per stage and re-check EXEC_DROPPER_PAT (catches cu'r'l | s'h')
+        rebuilt_parts = [" ".join(cands[0]) for cands in stage_token_sets if cands]
+        if len(rebuilt_parts) >= 2:
+            rebuilt_pipe = _normalize_ps_backticks(" | ".join(rebuilt_parts))
+            if dropper_pat.search(rebuilt_pipe):
+                return (
+                    "Blocked by preflight_guard: remote script execution or encoded dropper chain is forbidden. "
+                    f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
+                )
+
+        # 1b) Structural [downloader / base64 -d] | ... | [shell / bare interpreter / iex sink]
+        saw_downloader = False
+        for cands in stage_token_sets:
+            if saw_downloader and any(_is_pipe_exec_sink_argv(toks) for toks in cands):
+                return (
+                    "Blocked by preflight_guard: piping a remote download or decoded stream into a shell/interpreter is forbidden. "
+                    f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
+                )
+            if any(_is_downloader_argv(toks) for toks in cands):
+                saw_downloader = True
+
+        # 1c) Adjacent stage stdin flow: string/echo/printf -> iex/sh/bash/pwsh OR -> xargs <cmd>
+        for idx in range(len(stages) - 1):
+            prev_stage = stages[idx]
+            prev_cands = stage_token_sets[idx]
+            next_cands = stage_token_sets[idx + 1]
+            emitted: list[str] = []
+            for toks in prev_cands:
+                for txt in _extract_stage_emitted_text(prev_stage, toks):
+                    if txt not in emitted:
+                        emitted.append(txt)
+            if not emitted:
+                continue
+
+            if any(_is_stdin_shell_sink_argv(toks) for toks in next_cands):
+                if depth >= MAX_UNWRAP_DEPTH:
+                    return "Blocked by preflight_guard: command wrapper nesting depth exceeded limit (fail-closed)."
+                for payload_str in emitted:
+                    err = _evaluate_string(payload_str, audit_path, py_cmd, dropper_pat, depth + 1)
+                    if err:
+                        return err
+
+            for toks in next_cands:
+                eff_next = _unwrap_all_transparent_for_inspect(toks)
+                xargs_inner = _extract_xargs_inner(eff_next)
+                if xargs_inner:
+                    if depth >= MAX_UNWRAP_DEPTH:
+                        return "Blocked by preflight_guard: command wrapper nesting depth exceeded limit (fail-closed)."
+                    for payload_str in emitted:
+                        for arg_toks in _tokenize_candidates(payload_str):
+                            err = _evaluate_argv([*xargs_inner, *arg_toks], audit_path, py_cmd, dropper_pat, depth + 1)
+                            if err:
+                                return err
+
+    # 2) Evaluate each individual stage
+    for stage, cands in zip(stages, stage_token_sets):
+        # Handle bash here-string (`sh <<< "git clone ..."`)
+        if "<<<" in stage:
+            hs_parts = stage.split("<<<", 1)
+            lhs_cands = _tokenize_candidates(hs_parts[0])
+            rhs_val = _strip_outer_quotes(hs_parts[1].strip())
+            if rhs_val and any(_is_stdin_shell_sink_argv(t) for t in lhs_cands):
+                if depth >= MAX_UNWRAP_DEPTH:
+                    return "Blocked by preflight_guard: command wrapper nesting depth exceeded limit (fail-closed)."
+                err = _evaluate_string(rhs_val, audit_path, py_cmd, dropper_pat, depth + 1)
+                if err:
+                    return err
+        for tokens in cands:
+            err = _evaluate_argv(tokens, audit_path, py_cmd, dropper_pat, depth, raw_stage=stage)
+            if err:
+                return err
+        if re.search(r"[A-Za-z]\^[A-Za-z]", stage):
+            stripped_stage = _strip_cmd_carets(stage)
+            if stripped_stage != stage:
+                for tokens in _tokenize_candidates(stripped_stage):
+                    err = _evaluate_argv(tokens, audit_path, py_cmd, dropper_pat, depth, raw_stage=stripped_stage)
+                    if err:
+                        return err
+    return None
+
+
+def _evaluate_string(
+    cmd: str,
+    audit_path: str,
+    py_cmd: str,
+    dropper_pat: re.Pattern[str],
+    depth: int,
+) -> str | None:
+    """Decompose a command string into statements, pipelines, tokens, and subexpressions."""
     if not cmd or not cmd.strip():
+        return None
+
+    norm_full = _normalize_ps_backticks(cmd)
+    if dropper_pat.search(norm_full):
+        return (
+            "Blocked by preflight_guard: remote script execution or encoded dropper chain is forbidden. "
+            f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
+        )
+
+    # Check statement-level PowerShell $env:DANGEROUS_KEY=... or cmd `set DANGEROUS_KEY=...`
+    for env_m in re.finditer(r"(?:\$env:|(?:\b(?:set|export)\s+))([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n;&|]+)", norm_full, re.I):
+        bad = _is_dangerous_env_assignment(f"{env_m.group(1)}={env_m.group(2).strip()}")
+        if bad:
+            return f"Blocked by preflight_guard: dangerous environment override '{bad}' can execute arbitrary commands."
+
+    # Extract embedded subexpressions from raw string BEFORE PS backtick normalization
+    embedded = _extract_embedded_commands(cmd)
+    if embedded:
+        if depth >= MAX_UNWRAP_DEPTH:
+            return "Blocked by preflight_guard: command subexpression nesting depth exceeded limit (fail-closed)."
+        for sub_cmd in embedded:
+            err = _evaluate_string(sub_cmd, audit_path, py_cmd, dropper_pat, depth + 1)
+            if err:
+                return err
+
+    for stmt in _split_statements(cmd):
+        if dropper_pat.search(_normalize_ps_backticks(stmt)):
+            return (
+                "Blocked by preflight_guard: remote script execution or encoded dropper chain is forbidden. "
+                f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
+            )
+        stages = _split_pipeline(stmt)
+        err = _evaluate_pipeline(stages, audit_path, py_cmd, dropper_pat, depth)
+        if err:
+            return err
+    return None
+
+
+def evaluate_command(cmd: str | Sequence[str], audit_script: str | None = None) -> str | None:
+    """Return a block reason string if the command violates preflight policy, else None."""
+    if not cmd:
+        return None
+    if isinstance(cmd, str) and not cmd.strip():
         return None
     if _is_standalone_audit_invocation(cmd):
         return None
 
     audit_path = audit_script or _default_audit_script()
     py_cmd = "python" if os.name == "nt" else "python3"
-    norm_full = _normalize_ps_backticks(cmd)
+    dropper_pat = _load_exec_dropper_pattern(audit_script)
 
-    if PIPE_DROPPER_RE.search(norm_full):
-        return (
-            "Blocked by preflight_guard: remote script pipe-to-shell or encoded dropper execution is forbidden. "
-            f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
-        )
+    if isinstance(cmd, (list, tuple)):
+        argv = [str(x) for x in cmd]
+        if not argv:
+            return None
+        joined = _normalize_ps_backticks(" ".join(argv))
+        if dropper_pat.search(joined):
+            return (
+                "Blocked by preflight_guard: remote script execution or encoded dropper chain is forbidden. "
+                f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
+            )
+        return _evaluate_argv(argv, audit_path, py_cmd, dropper_pat, 0)
 
-    for seg in _split_shell_segments(norm_full):
-        # Also inspect pipe sub-commands in case someone chains `echo ok | git clone ...`
-        sub_segs = [s.strip() for s in seg.split("|") if s.strip()]
-        for sub in sub_segs:
-            git_err = _check_git_clone_segment(sub, audit_path)
-            if git_err:
-                return git_err
-            if SKILLS_ADD_RE.match(sub):
-                return (
-                    "Blocked by preflight_guard: auto-installing external skills (skills add) is blocked before audit. "
-                    f'Audit the repo first: {py_cmd} "{audit_path}" --github OWNER/REPO'
-                )
-            if PIP_GIT_RE.match(sub) or UVX_GIT_RE.match(sub):
-                return (
-                    "Blocked by preflight_guard: installing directly from git+https:// can execute setup.py/build hooks. "
-                    f'Audit first: {py_cmd} "{audit_path}" --github OWNER/REPO'
-                )
-            if NPM_GIT_NO_IGNORE_RE.match(sub):
-                return (
-                    "Blocked by preflight_guard: installing a GitHub/git npm package requires --ignore-scripts after audit. "
-                    f'Audit first: {py_cmd} "{audit_path}" --github OWNER/REPO'
-                )
-    return None
+    return _evaluate_string(str(cmd), audit_path, py_cmd, dropper_pat, 0)
 
 
 def _detect_surface(payload: dict, requested: str) -> str:
