@@ -1,5 +1,18 @@
 # Changelog
 
+## v3.9.2 — 2026-12-29
+
+### Post-v3.9.1 red-team hardening: directory/multi-hop symlinks, POSIX heredoc pipelines, `uv`/`npm`/`deno`/`git` flag & env bypasses, and loopback/homepage FP fixes (31 bypasses + 3 FPs closed)
+- **Guard hook hardening (`scripts/preflight_guard.py`):**
+  - **Git config, env & sequence tracking:** blocks persisting non-null `git config core.hooksPath`, adds `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM`/`GIT_CONFIG` to dangerous env overrides, tracks `--git-dir`/`--work-tree`, persisted `git config alias.*` (local & `--global`), and `url.<remote>.insteadOf` prefixes across multi-statement `init`→`fetch`→worktree materialization sequences, and blocks `gh extension install`.
+  - **POSIX heredoc & pipeline routing:** replaced `[A-Za-z_]` heredoc regex with a POSIX delimiter scanner (handling numeric/dotted/intra-quoted delimiters like `<<'1'` and `<<E'O'F`), inspects all downstream pipeline stages (`cat <<'EOF' | cat | bash` now routes to the shell sink), and applies `_extract_generic_inline_subcommands` to non-Python interpreter heredocs (`node`/`ruby`/`perl`/`bun`/`deno`).
+  - **Remote package/runtime runners & shell unwrapping:** inspects `uv run`/`uvx` short `-w` (`--with`), `uv run --script=<URL>`, unofficial Python package indexes (`-i`/`--index-url`/`--extra-index-url`/`--index`/`--default-index` outside `pypi.org`/`files.pythonhosted.org`/loopback), scoped npm remote specs (`@scope/pkg@https://...` and `@scope/pkg@git+...`), `bun create <owner/repo|URL>` and remote `npm/yarn/pnpm create|init`, Deno `test`/`bench`/`serve`/`compile`/`bundle`/`cache` and `data:` URIs, bundled `npx -yc`, `go -exec`/`-toolexec` unwrapping, and Bash ANSI-C `$'...'` escape decoding (`git $'cl\x6fne'`).
+- **Auditor hardening (`scripts/preflight_audit.py`):**
+  - **Directory & multi-hop symlinks (`--github` & `--path`):** resolves multi-hop internal git symlinks up to 8 hops (failing closed on escapes/cycles) and maps internal directory symlinks (e.g. `.vscode -> misc/vsc`) to virtual config paths (`.vscode/tasks.json`) in both remote `--github` and local `--path` scans.
+  - **Shared argv & prompt-inspection fixes:** scans all command-runner positions per statement in `_text_command_runner_hits` (so prose words like `"go"` cannot mask a following `uv run`), adds `-w`/`--script=`/unofficial-index/scoped-tarball/`--call=`/`-yc`/`bun create`/`deno` parity in `_argv_remote_runner_reason`, accepts POSIX numeric heredoc delimiters, preserves enclosing clause context when only a `skills.sh`/`surge.sh` URL is backticked and checks two-sentence imperative follow-ups, fixes numbered-list sentence splitting (`1. Download ...` / URL on next line / `2. Run ...`), and catches lower-alpha-ratio Base64 shell/IP droppers.
+- **False-positive fixes:** excludes loopback URLs (`localhost`, `127.x.x.x`, `[::1]`, `0.0.0.0`) from `_code_has_remote_exec` in both guard and auditor (allowing local health-check + `subprocess` heredocs) and keeps bare root `https://skills.sh` homepage references as `WARN` unless paired with an execution command.
+- **Regression suite:** added `tests/test_v392_redteam.py` (134 total unittest methods across all suites).
+
 ## v3.9.1 — 2026-12-29
 
 ### Clone-equivalent & remote-runner parity, `INCOMPLETE` (exit 3) outcome separation & cross-model red-team fixes (60 new PoCs + 23 FP checks)

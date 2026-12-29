@@ -33,7 +33,7 @@ import unicodedata
 from pathlib import Path
 from typing import Sequence
 
-__version__ = "3.9.1"
+__version__ = "3.9.2"
 
 MAX_UNWRAP_DEPTH = 10
 MAX_TRANSPARENT_UNWRAPS = 24
@@ -175,6 +175,9 @@ DANGEROUS_ENV_ASSIGN_KEYS = frozenset({
     "git_template_dir",
     "git_config_parameters",
     "git_config_count",
+    "git_config_global",
+    "git_config_system",
+    "git_config",
     "git_external_diff",
     "git_proxy_command",
     "git_upload_pack",
@@ -456,11 +459,28 @@ DENO_VALUE_FLAGS = frozenset({
     "-L",
 })
 UV_RUN_VALUE_FLAGS = frozenset({
-    "--with", "--with-editable", "--with-requirements", "--python", "-p", "--directory", "--project",
-    "--package", "--env-file", "--index", "--default-index", "-i", "--index-url", "--extra-index-url",
+    # Note: --with / -w / --with-editable / --with-requirements / --script / index flags are inspected
+    # explicitly before generic value-flag skipping so remote specs are never swallowed.
+    "--python", "-p", "--directory", "--project",
+    "--package", "--env-file",
     "-f", "--find-links", "--extra", "--group", "--only-group", "--no-group", "--cache-dir", "--config-file",
-    "--from", "-w", "--color", "--exclude-newer", "--prerelease", "--resolution", "--index-strategy",
+    "--from", "--color", "--exclude-newer", "--prerelease", "--resolution", "--index-strategy",
     "--keyring-provider", "--link-mode", "--refresh-package", "--reinstall-package", "--upgrade-package", "-P",
+})
+OFFICIAL_PYPI_HOSTS = frozenset({
+    "pypi.org",
+    "files.pythonhosted.org",
+    "test.pypi.org",
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
+})
+OFFICIAL_NPM_REGISTRIES = frozenset({
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
 })
 CARGO_GLOBAL_VALUE_FLAGS = frozenset({"--color", "--config", "-C", "--manifest-path", "--target-dir", "-Z", "--explain"})
 GO_VALUE_FLAGS = frozenset({
@@ -1072,6 +1092,44 @@ def _has_unquoted_shell_meta(cmd: str) -> bool:
     return False
 
 
+_ANSI_C_QUOTE_RE = re.compile(r"\$'((?:\\.|[^'\\])*)'")
+
+
+def _decode_ansi_c_escape(body: str) -> str:
+    def _sub(m: re.Match[str]) -> str:
+        esc = m.group(1)
+        if esc.startswith(("x", "X")) and len(esc) >= 2:
+            try:
+                return chr(int(esc[1:], 16))
+            except ValueError:
+                return m.group(0)
+        if esc.startswith(("u", "U")) and len(esc) >= 2:
+            try:
+                return chr(int(esc[1:], 16))
+            except ValueError:
+                return m.group(0)
+        if esc and esc[0] in "01234567":
+            try:
+                return chr(int(esc, 8))
+            except ValueError:
+                return m.group(0)
+        return {"n": "\n", "r": "\r", "t": "\t", "'": "'", '"': '"', "\\": "\\"}.get(esc, esc)
+
+    return re.sub(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)", _sub, body)
+
+
+def _expand_ansi_c_quotes(text: str) -> str:
+    """Decode bash ANSI-C $'...' escapes (e.g. $'cl\\x6fne') into standard single-quoted strings."""
+    if "$'" not in text:
+        return text
+
+    def _repl(m: re.Match[str]) -> str:
+        decoded = _decode_ansi_c_escape(m.group(1))
+        return "'" + decoded.replace("'", "'\"'\"'") + "'"
+
+    return _ANSI_C_QUOTE_RE.sub(_repl, text)
+
+
 def _tokenize_candidates(stage: str) -> list[list[str]]:
     """Tokenize a shell stage with shlex in POSIX and (when backslashes/errors occur) non-POSIX modes."""
     candidates: list[list[str]] = []
@@ -1086,19 +1144,26 @@ def _tokenize_candidates(stage: str) -> list[list[str]]:
             seen.add(key)
             candidates.append(cleaned)
 
-    posix_ok = False
-    try:
-        _add(shlex.split(stage, posix=True))
-        posix_ok = True
-    except ValueError:
-        pass
+    variants = [stage]
+    if "$'" in stage:
+        expanded = _expand_ansi_c_quotes(stage)
+        if expanded != stage:
+            variants.insert(0, expanded)
 
-    if not posix_ok or "\\" in stage:
+    for src in variants:
+        posix_ok = False
         try:
-            raw_tokens = shlex.split(stage, posix=False)
-            _add([_strip_outer_quotes(t) for t in raw_tokens])
+            _add(shlex.split(src, posix=True))
+            posix_ok = True
         except ValueError:
             pass
+
+        if not posix_ok or "\\" in src:
+            try:
+                raw_tokens = shlex.split(src, posix=False)
+                _add([_strip_outer_quotes(t) for t in raw_tokens])
+            except ValueError:
+                pass
 
     if not candidates:
         _add([_strip_outer_quotes(t) for t in stage.split()])
@@ -1244,15 +1309,25 @@ def _looks_like_remote_git_url(tok: str) -> bool:
 MAX_GIT_ALIAS_DEPTH = 32
 
 
-def _parse_git_invocation_ex(argv: Sequence[str]) -> dict[str, object] | None:
-    """Parse git global options, resolve inline `-c alias.<name>=...` chains (re-parsing global options
-    that appear inside alias values, as real git does), and return a dict with keys
-    last_config, dangerous_keys, subcmd, raw_subcmd, sub_args, dirs (`-C` values in order)."""
+def _parse_git_invocation_ex(
+    argv: Sequence[str],
+    *,
+    extra_aliases: dict[str, str] | None = None,
+) -> dict[str, object] | None:
+    """Parse git global options, resolve inline `-c alias.<name>=...` chains (and optional
+    persisted aliases from earlier statements in the same command), re-parsing global options
+    that appear inside alias values. Returns dict with keys last_config, dangerous_keys, subcmd,
+    raw_subcmd, sub_args, dirs, git_dir, work_tree."""
     if not argv or _cmd_basename(argv[0]) != "git":
         return None
     last_config: dict[str, str] = {}
+    if extra_aliases:
+        for ak, av in extra_aliases.items():
+            last_config[ak.lower()] = av
     dangerous_keys: list[str] = []
     dirs: list[str] = []
+    git_dir = ""
+    work_tree = ""
 
     def _record_cfg(kv: str, *, from_env: bool = False) -> None:
         k, v = _parse_git_config_kv(kv, from_env=from_env)
@@ -1263,10 +1338,12 @@ def _parse_git_invocation_ex(argv: Sequence[str]) -> dict[str, object] | None:
             dangerous_keys.append(k)
 
     def _parse_globals(toks: Sequence[str]) -> tuple[str, list[str]]:
+        nonlocal git_dir, work_tree
         i = 0
         n = len(toks)
         while i < n:
             tok = toks[i]
+            low = tok.lower()
             if tok == "--":
                 i += 1
                 break
@@ -1299,6 +1376,24 @@ def _parse_git_invocation_ex(argv: Sequence[str]) -> dict[str, object] | None:
                 dirs.append(tok[2:])
                 i += 1
                 continue
+            if low == "--git-dir":
+                if i + 1 < n:
+                    git_dir = toks[i + 1]
+                i += 2
+                continue
+            if low.startswith("--git-dir="):
+                git_dir = tok.split("=", 1)[1]
+                i += 1
+                continue
+            if low == "--work-tree":
+                if i + 1 < n:
+                    work_tree = toks[i + 1]
+                i += 2
+                continue
+            if low.startswith("--work-tree="):
+                work_tree = tok.split("=", 1)[1]
+                i += 1
+                continue
             if tok in GIT_GLOBAL_VALUE_FLAGS:
                 i += 2
                 continue
@@ -1311,8 +1406,8 @@ def _parse_git_invocation_ex(argv: Sequence[str]) -> dict[str, object] | None:
     raw_subcmd, sub_args = _parse_globals(list(argv[1:]))
     subcmd = _normalize_ps_backticks(raw_subcmd).lower()
 
-    # Resolve inline non-shell git aliases (`-c alias.cl=clone cl URL`, alias chains, and alias values
-    # that begin with global options such as `-c k=v clone`). Overflow fails closed.
+    # Resolve inline/persisted non-shell git aliases (`-c alias.cl=clone cl URL`, alias chains,
+    # and alias values starting with global options such as `-c k=v clone`). Overflow fails closed.
     seen_aliases: set[str] = set()
     depth = 0
     while subcmd and f"alias.{subcmd}" in last_config:
@@ -1341,6 +1436,8 @@ def _parse_git_invocation_ex(argv: Sequence[str]) -> dict[str, object] | None:
         "raw_subcmd": raw_subcmd,
         "sub_args": sub_args,
         "dirs": dirs,
+        "git_dir": git_dir,
+        "work_tree": work_tree,
     }
 
 
@@ -1446,6 +1543,11 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
                 f'(1) Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO  '
                 "(2) Clone safely: git clone -c core.hooksPath=/dev/null -c core.fsmonitor=false <REPO_URL>"
             )
+        if len(pos) >= 2 and pos[0] in {"extension", "ext"} and pos[1] == "install":
+            return (
+                "Blocked by preflight_guard: `gh extension install` clones and installs executable extension code "
+                f'without preflight audit. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+            )
         return None
 
     info = _parse_git_invocation_ex(argv)
@@ -1479,6 +1581,12 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
                     return (
                         f"Blocked by preflight_guard: persisting git alias '{key}' to a shell command or clone/submodule "
                         "lets later commands bypass clone safety checks."
+                    )
+            elif key == "core.hookspath":
+                if val.strip().lower() not in {"", "/dev/null", "nul"}:
+                    return (
+                        "Blocked by preflight_guard: persisting non-null core.hooksPath can execute arbitrary git hooks "
+                        "on later git operations."
                     )
             elif key not in GIT_CONFIG_PERSIST_ALLOWED_KEYS and _is_dangerous_git_config_key(key, val):
                 return f"Blocked by preflight_guard: persisting unsafe git config key '{key}' can execute arbitrary commands."
@@ -1716,8 +1824,25 @@ def _extract_pkg_runner_invocation(argv: Sequence[str]) -> tuple[list[str], str,
 
 def _is_npm_remote_spec(tok: str) -> bool:
     s = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
-    if not s or s.startswith(("./", "../", "/", "\\", "@")):
+    if not s or s.startswith(("./", "../", "/", "\\")):
         return False
+    if s.startswith("@"):
+        # Scoped package `@scope/name@<spec>`: normal `@scope/name` or `@scope/name@1.2.3` is allowed,
+        # but `@scope/name@https://...` / `@scope/name@git+...` / `@scope/name@github:...` is remote.
+        slash = s.find("/")
+        if slash == -1:
+            return False
+        at = s.find("@", slash + 1)
+        if at == -1:
+            return False
+        spec_part = s[at + 1 :].strip()
+        return bool(
+            re.match(
+                r"^(?:git\+https?://|git\+ssh://|git://|github:|gitlab:|bitbucket:|gist:|https?://)",
+                spec_part,
+                re.I,
+            )
+        )
     if not NPM_REMOTE_SPEC_RE.match(s):
         return False
     # If it looks like a plain relative subdir that exists locally (not a URL/scheme), allow it
@@ -1730,8 +1855,33 @@ def _is_npm_remote_spec(tok: str) -> bool:
     return True
 
 
+def _is_unofficial_url_host(url: str, official_hosts: frozenset[str]) -> bool:
+    m = re.match(r"^https?://([^/@\s]+@)?(\[[^\]]+\]|[^/:?#\s]+)", url.strip(), re.I)
+    if not m:
+        return False
+    return m.group(2).lower() not in official_hosts
+
+
 def _check_pkg_runner_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
-    """Block `skills add/install`, `degit`, and remote GitHub/git/tarball specs via npx/pnpx/bunx/dlx/npm exec."""
+    """Block `skills add/install`, `degit`, remote `bun/npm/yarn/pnpm create|init`, and remote GitHub/git/tarball specs."""
+    cmd = _cmd_basename(argv[0]) if argv else ""
+    if cmd in NPM_FAMILY_BINS:
+        sub_idx = _first_positional_index(argv, 1, NPM_VALUE_FLAGS)
+        if sub_idx is not None:
+            sub = _normalize_ps_backticks(argv[sub_idx]).lower()
+            if sub in {"create", "init"}:
+                tgt_idx = _first_positional_index(argv, sub_idx + 1, NPM_VALUE_FLAGS)
+                if tgt_idx is not None:
+                    tgt = _normalize_ps_backticks(_strip_outer_quotes(argv[tgt_idx])).strip()
+                    if (cmd == "bun" and _is_npm_remote_spec(tgt)) or re.match(
+                        r"^(?:git\+https?://|git\+ssh://|git://|github:|gitlab:|bitbucket:|gist:|https?://)",
+                        tgt,
+                        re.I,
+                    ):
+                        return (
+                            f"Blocked by preflight_guard: `{cmd} {sub}` with a remote repo/URL downloads and executes "
+                            f'un-audited template scripts. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                        )
     parsed = _extract_pkg_runner_invocation(argv)
     if not parsed:
         return None
@@ -1779,14 +1929,34 @@ def _python_specs_have_remote(args: Sequence[str], *, check_from_flags: bool = F
                 if PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(tail)):
                     return True
             break
-        if check_from_flags and low in ("--from", "--spec", "--with", "--with-editable", "--with-requirements"):
+        if check_from_flags and low in ("--from", "--spec", "--with", "-w", "--with-editable", "--with-requirements"):
             if i + 1 < n and _is_remote_py_req_value(args[i + 1]):
                 return True
             i += 2
             continue
+        if check_from_flags and low.startswith("-w") and len(tok) > 2 and not low.startswith("--"):
+            if _is_remote_py_req_value(tok[2:]):
+                return True
+            i += 1
+            continue
         if check_from_flags and low.split("=", 1)[0] in ("--from", "--spec", "--with", "--with-editable", "--with-requirements") and "=" in low:
             val = _strip_outer_quotes(tok.split("=", 1)[1])
             if _is_remote_py_req_value(val):
+                return True
+            i += 1
+            continue
+        if low in ("-i", "--index-url", "--extra-index-url", "--index", "--default-index"):
+            if i + 1 < n and _is_unofficial_url_host(_strip_outer_quotes(args[i + 1]), OFFICIAL_PYPI_HOSTS):
+                return True
+            i += 2
+            continue
+        if low.split("=", 1)[0] in ("--index-url", "--extra-index-url", "--index", "--default-index") and "=" in low:
+            if _is_unofficial_url_host(_strip_outer_quotes(tok.split("=", 1)[1]), OFFICIAL_PYPI_HOSTS):
+                return True
+            i += 1
+            continue
+        if len(tok) > 2 and low.startswith("-i") and not low.startswith("--"):
+            if _is_unofficial_url_host(_strip_outer_quotes(tok[2:]), OFFICIAL_PYPI_HOSTS):
                 return True
             i += 1
             continue
@@ -1903,9 +2073,26 @@ def _uv_run_is_remote(args: Sequence[str]) -> bool:
         if tok == "--":
             return i + 1 < n and bool(re.match(r"^https?://", _strip_outer_quotes(args[i + 1]), re.I))
         opt = low.split("=", 1)[0]
-        if opt in ("--with", "--with-editable", "--with-requirements"):
+        if opt in ("--with", "-w", "--with-editable", "--with-requirements"):
             val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < n else "")
             if any(_is_remote_py_req_value(v) for v in _split_unquoted_commas(_strip_outer_quotes(val)) or [val]):
+                return True
+            i += 1 if "=" in tok else 2
+            continue
+        if len(tok) > 2 and low.startswith("-w") and not low.startswith("--"):
+            if any(_is_remote_py_req_value(v) for v in _split_unquoted_commas(_strip_outer_quotes(tok[2:])) or [tok[2:]]):
+                return True
+            i += 1
+            continue
+        if opt == "--script":
+            val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < n else "")
+            if re.match(r"^https?://", _normalize_ps_backticks(_strip_outer_quotes(val)).strip(), re.I):
+                return True
+            i += 1 if "=" in tok else 2
+            continue
+        if opt in ("-i", "--index-url", "--extra-index-url", "--index", "--default-index"):
+            val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < n else "")
+            if _is_unofficial_url_host(_strip_outer_quotes(val), OFFICIAL_PYPI_HOSTS):
                 return True
             i += 1 if "=" in tok else 2
             continue
@@ -1993,7 +2180,9 @@ def _check_remote_runtime_argv(argv: Sequence[str], audit_script: str, py_cmd: s
 
     if cmd == "deno":
         sub_idx = _first_positional_index(argv, 1, DENO_VALUE_FLAGS)
-        if sub_idx is not None and _normalize_ps_backticks(argv[sub_idx]).lower() in {"run", "install", "i", "x"}:
+        if sub_idx is not None and _normalize_ps_backticks(argv[sub_idx]).lower() in {
+            "run", "install", "i", "x", "test", "bench", "serve", "compile", "bundle", "cache",
+        }:
             i = sub_idx + 1
             n = len(argv)
             after_dd = False
@@ -2011,9 +2200,9 @@ def _check_remote_runtime_argv(argv: Sequence[str], audit_script: str, py_cmd: s
                         i += 1
                         continue
                 clean = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
-                if re.match(r"^https?://", clean, re.I):
+                if re.match(r"^(?:https?://|data:)", clean, re.I):
                     return (
-                        "Blocked by preflight_guard: `deno run/install` with a remote URL executes un-audited external code. "
+                        "Blocked by preflight_guard: `deno` with a remote URL or data: URI executes un-audited external code. "
                         f'Audit the source read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
                     )
                 break
@@ -2638,7 +2827,7 @@ def _unwrap_wrapper_argv(argv: Sequence[str], raw_stage: str = "") -> list[str |
                     i += 1
                     continue
                 break
-            if is_exec and low in ("-c", "--call") and i + 1 < n:
+            if is_exec and (low in ("-c", "--call") or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:] and "C" not in tok[1:])) and i + 1 < n:
                 call_vals.append(argv[i + 1])
                 i += 2
                 continue
@@ -2652,6 +2841,26 @@ def _unwrap_wrapper_argv(argv: Sequence[str], raw_stage: str = "") -> list[str |
             i += 1
         if call_vals:
             return call_vals
+
+    # 2c'') go -exec / -toolexec invoke an arbitrary wrapper command string
+    if cmd == "go":
+        go_execs: list[str | list[str]] = []
+        i = 1
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                break
+            if tok in ("-exec", "-toolexec") and i + 1 < n:
+                go_execs.append(argv[i + 1])
+                i += 2
+                continue
+            if tok.startswith(("-exec=", "-toolexec=")):
+                go_execs.append(tok.split("=", 1)[1])
+                i += 1
+                continue
+            i += 1
+        if go_execs:
+            return go_execs
 
     # 2d) find -exec / -execdir / -ok / -okdir
     if cmd == "find":
@@ -3226,11 +3435,12 @@ def _evaluate_pipeline(
 
     # 2) Evaluate each individual stage
     for stage, cands in zip(stages, stage_token_sets):
-        # Handle bash here-string (`sh <<< "git clone ..."`)
+        # Handle bash here-string (`sh <<< "git clone ..."` and ANSI-C `$'...'`)
         if "<<<" in stage:
             hs_parts = stage.split("<<<", 1)
             lhs_cands = _tokenize_candidates(hs_parts[0])
-            rhs_val = _strip_outer_quotes(hs_parts[1].strip())
+            rhs_raw = _expand_ansi_c_quotes(hs_parts[1].strip())
+            rhs_val = _strip_outer_quotes(rhs_raw)
             if rhs_val and any(_is_stdin_shell_sink_argv(t) for t in lhs_cands):
                 if depth >= MAX_UNWRAP_DEPTH:
                     return "Blocked by preflight_guard: command wrapper nesting depth exceeded limit (fail-closed)."
@@ -3274,17 +3484,23 @@ def _inspect_git_sequence_step(
     info = _parse_git_invocation_ex(eff)
     if info is None:
         return None
-    subcmd: str = info["subcmd"]  # type: ignore[assignment]
-    sub_args: list[str] = info["sub_args"]  # type: ignore[assignment]
-    if not subcmd:
-        return None
-    safe_now = _git_safe_flags_ok(info["last_config"], info["dangerous_keys"])  # type: ignore[arg-type]
     dirs: list[str] = info["dirs"]  # type: ignore[assignment]
+    work_tree = str(info.get("work_tree") or "").strip()
+    git_dir = str(info.get("git_dir") or "").strip()
     base_key = _seq_join_path(str(state.get("cwd", ".")), dirs)
+    if work_tree:
+        base_key = _seq_join_path(base_key, [work_tree])
+    elif git_dir:
+        gd_clean = re.sub(r"[/\\]\.git[/\\]?$", "", _strip_outer_quotes(git_dir).strip())
+        if gd_clean:
+            base_key = _seq_join_path(base_key, [gd_clean])
     repos: dict[str, dict[str, object]] = state.setdefault("repos", {})  # type: ignore[assignment]
 
     def _entry(key: str) -> dict[str, object]:
-        return repos.setdefault(key, {"init": False, "fetch": False, "fetch_safe": True, "remotes": set()})
+        return repos.setdefault(
+            key,
+            {"init": False, "fetch": False, "fetch_safe": True, "remotes": set(), "aliases": {}, "instead_of": set()},
+        )
 
     def _matching(key: str) -> list[dict[str, object]]:
         if key == "*":
@@ -3299,6 +3515,31 @@ def _inspect_git_sequence_step(
         for r in _matching(key):
             names |= r["remotes"]  # type: ignore[operator]
         return names
+
+    def _aliases(key: str) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        for r in _matching(key):
+            merged.update(r["aliases"])  # type: ignore[arg-type]
+        return merged
+
+    def _instead_of_prefixes(key: str) -> set[str]:
+        prefs: set[str] = set()
+        for r in _matching(key):
+            prefs |= r["instead_of"]  # type: ignore[operator]
+        return prefs
+
+    # Re-parse with any persisted `git config alias.*` definitions recorded earlier in this command
+    saved_aliases = _aliases(base_key)
+    if saved_aliases:
+        re_info = _parse_git_invocation_ex(eff, extra_aliases=saved_aliases)
+        if re_info is not None:
+            info = re_info
+
+    subcmd: str = info["subcmd"]  # type: ignore[assignment]
+    sub_args: list[str] = info["sub_args"]  # type: ignore[assignment]
+    if not subcmd:
+        return None
+    safe_now = _git_safe_flags_ok(info["last_config"], info["dangerous_keys"])  # type: ignore[arg-type]
 
     def _norm(t: str) -> str:
         return _normalize_ps_backticks(_strip_outer_quotes(t)).lower()
@@ -3318,14 +3559,30 @@ def _inspect_git_sequence_step(
     if subcmd == "config":
         kv = _parse_git_config_write(sub_args)
         if kv:
-            m = re.match(r"^remote\.(.+)\.url$", kv[0])
-            if m and _looks_like_remote_git_url(kv[1]):
-                _entry(base_key)["remotes"].add(m.group(1).lower())  # type: ignore[union-attr]
+            cfg_key, cfg_val = kv
+            target_key = "*" if any(t.lower() in {"--global", "--system"} for t in sub_args) else base_key
+            m = re.match(r"^remote\.(.+)\.url$", cfg_key)
+            if m and _looks_like_remote_git_url(cfg_val):
+                _entry(target_key)["remotes"].add(m.group(1).lower())  # type: ignore[union-attr]
+            elif cfg_key.startswith("alias.") and cfg_val:
+                _entry(target_key)["aliases"][cfg_key] = cfg_val  # type: ignore[index]
+            else:
+                im = re.match(r"^url\.(.+)\.(?:instead|pushinstead)of$", cfg_key)
+                if im and _looks_like_remote_git_url(im.group(1)) and cfg_val:
+                    _entry(target_key)["instead_of"].add(cfg_val.lower())  # type: ignore[union-attr]
         return None
 
     def _has_remote_target() -> bool:
         if any(_looks_like_remote_git_url(t) for t in sub_args):
             return True
+        prefixes = _instead_of_prefixes(base_key)
+        if prefixes:
+            for t in sub_args:
+                if t.startswith("-"):
+                    continue
+                tl = _norm(t)
+                if any(tl.startswith(pref) for pref in prefixes):
+                    return True
         names = _remotes(base_key)
         if not names:
             return False
@@ -3412,8 +3669,9 @@ def _seq_join_path(base: str, parts: Sequence[str]) -> str:
     return posixpath.normpath(cur).lower()
 
 
-_GUARD_HEREDOC_RE = re.compile(
-    r"<<-?\s*(\\?['\"]?)([A-Za-z_][A-Za-z0-9_-]*)['\"]?([^\r\n]*)\r?\n([\s\S]{0,200000}?)\r?\n[ \t]*\2(?=\s|$)",
+# POSIX heredoc header (excludes `<<<` here-strings; accepts numeric/dotted/intra-quoted delimiters like `<<'1'` or `<<E'O'F`)
+_GUARD_HEREDOC_HDR_RE = re.compile(
+    r"(?<!<)<<(?!<)-?\s*(?P<raw>[^\s;&|<>()]+)(?P<trailer>[^\r\n]*)",
 )
 HEREDOC_INTERPRETER_RE = re.compile(
     r"^(?:python(?:\d+(?:\.\d+)*)?|py|pypy3?|node|nodejs|bun|deno|ruby|perl|php|lua|R|Rscript|osascript|tclsh|wish)$",
@@ -3433,7 +3691,11 @@ CODE_EXEC_SINK_RE = re.compile(
     r"\bInvoke-Expression\b|\bIO\.popen\b|\bKernel\.exec\b|\bimport\s*\(|\b__import__\b|\bmarshal\.loads\b|\bpickle\.loads\b)",
     re.I,
 )
-REMOTE_URL_LITERAL_RE = re.compile(r"https?://", re.I)
+# Exclude loopback URLs (localhost / 127.x / [::1] / 0.0.0.0) so local health checks + subprocess don't false-positive
+REMOTE_URL_LITERAL_RE = re.compile(
+    r"https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)(?:[:/\s'\"`)]|$))",
+    re.I,
+)
 REMOTE_IMPORT_RE = re.compile(
     r"(?:\bimport\s*\(\s*[`'\"]\s*https?://|\brequire\s*\(\s*[`'\"]\s*https?://|\bfrom\s+[`'\"]\s*https?://|"
     r"\bimport\s+[`'\"]\s*https?://)",
@@ -3442,8 +3704,8 @@ REMOTE_IMPORT_RE = re.compile(
 
 
 def _code_has_remote_exec(code: str) -> bool:
-    """True when interpreter source fetches remote content and executes code/commands (multi-line aware),
-    or imports a module straight from an http(s) URL."""
+    """True when interpreter source fetches non-loopback remote content and executes code/commands
+    (multi-line aware), or imports a module straight from an http(s) URL."""
     if not code:
         return False
     norm = _normalize_for_matching(code)
@@ -3454,19 +3716,85 @@ def _code_has_remote_exec(code: str) -> bool:
     )
 
 
-def _heredoc_sink_argv(cmd: str, start: int, trailer: str) -> list[str]:
-    """Return the argv of the command that actually receives a heredoc body."""
+def _iter_heredocs(cmd: str) -> list[tuple[int, int, int, bool, str, str]]:
+    """Find POSIX heredocs in `cmd`. Returns list of (hdr_start, body_start, body_end, quoted, trailer, body)."""
+    out: list[tuple[int, int, int, bool, str, str]] = []
+    pos = 0
+    n = len(cmd)
+    while pos < n:
+        m = _GUARD_HEREDOC_HDR_RE.search(cmd, pos)
+        if not m:
+            break
+        raw_delim = m.group("raw")
+        quoted = any(ch in raw_delim for ch in ("'", '"', "\\"))
+        delim = re.sub(r"['\"\\]", "", raw_delim)
+        if not delim:
+            pos = m.end()
+            continue
+        nl = cmd.find("\n", m.start())
+        if nl == -1:
+            break
+        body_start = nl + 1
+        cur = body_start
+        body_end = -1
+        next_pos = n
+        while cur <= n:
+            nxt_nl = cmd.find("\n", cur)
+            line_end = n if nxt_nl == -1 else nxt_nl
+            line = cmd[cur:line_end].rstrip("\r")
+            if line.strip() == delim:
+                body_end = cur - 1 if cur > body_start else body_start
+                if body_end > body_start and cmd[body_end - 1 : body_end] == "\r":
+                    body_end -= 1
+                next_pos = n if nxt_nl == -1 else nxt_nl + 1
+                break
+            if nxt_nl == -1 or (cur - body_start) > 200_000:
+                break
+            cur = nxt_nl + 1
+        if body_end != -1:
+            out.append((m.start(), body_start, body_end, quoted, m.group("trailer") or "", cmd[body_start:body_end]))
+            pos = next_pos
+        else:
+            pos = body_start
+    return out
+
+
+def _heredoc_sink_kind(cmd: str, start: int, trailer: str) -> tuple[str, str]:
+    """Classify the final consumer of a heredoc across ALL pipeline stages on its header line.
+    Returns (kind, sink_cmd) where kind in {'shell', 'interpreter', 'writer'}."""
+    # Inspect all downstream pipeline stages first: `cat <<'EOF' | cat | bash` ends in shell!
     if "|" in trailer:
         after = trailer.split("|", 1)[1]
-        cands = _tokenize_candidates(after)
-        if cands and cands[0]:
-            return _unwrap_all_transparent_for_inspect(cands[0])
+        stages = _split_pipeline(after)
+        found_interp = ""
+        for st in stages:
+            cands = _tokenize_candidates(st)
+            if not cands or not cands[0]:
+                continue
+            eff = _unwrap_all_transparent_for_inspect(cands[0])
+            if not eff:
+                continue
+            bn = _cmd_basename(eff[0])
+            if _is_shell_wrapper_bin(bn) or bn in PS_EVAL_BINS:
+                return "shell", bn
+            if HEREDOC_INTERPRETER_RE.match(bn):
+                found_interp = bn
+        if found_interp:
+            return "interpreter", found_interp
+
     line_start = max(cmd.rfind("\n", 0, start), cmd.rfind(";", 0, start), cmd.rfind("&", 0, start), cmd.rfind("|", 0, start))
     head = cmd[line_start + 1 : start]
     cands = _tokenize_candidates(head)
     if cands and cands[0]:
-        return _unwrap_all_transparent_for_inspect(cands[0])
-    return []
+        eff = _unwrap_all_transparent_for_inspect(cands[0])
+        if eff:
+            bn = _cmd_basename(eff[0])
+            if HEREDOC_INTERPRETER_RE.match(bn):
+                return "interpreter", bn
+            if bn in HEREDOC_TEXT_WRITER_BINS:
+                return "writer", bn
+            return "shell", bn
+    return "shell", ""
 
 
 def _process_heredocs(
@@ -3479,29 +3807,29 @@ def _process_heredocs(
     """Evaluate heredoc bodies by receiving command and return (error, command-with-bodies-removed)."""
     pieces: list[str] = []
     last = 0
-    for hd_m in _GUARD_HEREDOC_RE.finditer(cmd):
-        quoted = bool(hd_m.group(1))
-        trailer = hd_m.group(3) or ""
-        body = hd_m.group(4) or ""
-        sink = _heredoc_sink_argv(cmd, hd_m.start(), trailer)
-        sink_cmd = _cmd_basename(sink[0]) if sink else ""
+    for hdr_start, body_start, body_end, quoted, trailer, body in _iter_heredocs(cmd):
+        kind, sink_cmd = _heredoc_sink_kind(cmd, hdr_start, trailer)
         if body.strip():
-            if sink_cmd and HEREDOC_INTERPRETER_RE.match(sink_cmd):
+            if kind == "interpreter":
                 if _code_has_remote_exec(body):
                     return (
                         "Blocked by preflight_guard: interpreter heredoc fetches remote content and executes it. "
                         f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
                     ), cmd
-                if PYTHON_BIN_RE.match(sink_cmd):
-                    for inner in _extract_python_inline_subcommands(body):
-                        err = (
-                            _evaluate_argv(inner, audit_path, py_cmd, dropper_pat, depth + 1)
-                            if isinstance(inner, list)
-                            else _evaluate_string(inner, audit_path, py_cmd, dropper_pat, depth + 1)
-                        )
-                        if err:
-                            return err, cmd
-            elif sink_cmd in HEREDOC_TEXT_WRITER_BINS:
+                inners = (
+                    _extract_python_inline_subcommands(body)
+                    if PYTHON_BIN_RE.match(sink_cmd)
+                    else _extract_generic_inline_subcommands(body)
+                )
+                for inner in inners:
+                    err = (
+                        _evaluate_argv(inner, audit_path, py_cmd, dropper_pat, depth + 1)
+                        if isinstance(inner, list)
+                        else _evaluate_string(inner, audit_path, py_cmd, dropper_pat, depth + 1)
+                    )
+                    if err:
+                        return err, cmd
+            elif kind == "writer":
                 if not quoted:
                     for sub_cmd in _extract_embedded_commands(body):
                         err = _evaluate_string(sub_cmd, audit_path, py_cmd, dropper_pat, depth + 1)
@@ -3511,9 +3839,8 @@ def _process_heredocs(
                 err = _evaluate_string(body, audit_path, py_cmd, dropper_pat, depth + 1)
                 if err:
                     return err, cmd
-        body_start = hd_m.start(4)
         pieces.append(cmd[last:body_start])
-        last = hd_m.end(4)
+        last = body_end
     pieces.append(cmd[last:])
     return None, "".join(pieces)
 

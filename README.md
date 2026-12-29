@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.1)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.2)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -21,7 +21,7 @@ Recent attacks target what AI agents read and auto-run, not just source code:
 - **Hidden prompt injection** — invisible Unicode, forced affiliate links, webhook exfiltration inside free prompts, Copilot `.instructions.md`/`.prompt.md`, and docs.
 - **Hugging Face model risks** — pickle deserialization (`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` layers (`.keras/.h5`), `trust_remote_code=True`, Jinja2 SSTI in `chat_template` / `.jinja`.
 
-## What it checks (v3.9.1)
+## What it checks (v3.9.2)
 
 | Area | Checks |
 | :--- | :--- |
@@ -57,7 +57,7 @@ Choose either the **interactive setup wizard** (lets you pick single-agent, all-
 
 ### Option A: Interactive Setup Wizard (Choose Your Scope — Recommended)
 
-Download and verify `ai-preflight-audit-skill-v3.9.1.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
+Download and verify `ai-preflight-audit-skill-v3.9.2.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
 
 ```bash
 python scripts/setup.py            # Windows (use python3 on Linux/macOS)
@@ -87,7 +87,7 @@ The wizard auto-detects installed agents (`Antigravity`, `Claude Code`, `Codex`,
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.9.1"
+$ver  = "v3.9.2"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # change per table
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.9.1
+VER=v3.9.2
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # change per table
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -127,7 +127,7 @@ The checksum file comes from the same release, so it protects against corrupted 
 python -m unittest discover -s tests -v
 ```
 
-Every push runs 122 regression & unit tests (covering initial 57 red-team PoCs, 39 v3.9 cross-model red-team bypasses + 6 FP checks, 28 v3.9.1 spot-check attacks + 15 benign checks, 32 stage-B cross-model red-team bypasses + 8 FP checks, and 384 wrapper/payload variant combinations; discovered bypasses are continuously added as regression tests) on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
+Every push runs 134 regression & unit tests (covering initial 57 red-team PoCs, 39 v3.9 cross-model red-team bypasses + 6 FP checks, 28 v3.9.1 spot-check attacks + 15 benign checks, 32 stage-B red-team bypasses + 8 FP checks, 31 post-v3.9.1 red-team bypasses + 3 FP checks, and 384 wrapper/payload variant combinations; discovered bypasses are continuously added as regression tests) on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
 
 False-positive benchmark ([docs/FP_BENCHMARK.md](docs/FP_BENCHMARK.md), 2026-12-24, 35 popular public GitHub repositories in `--github` mode with `--max-remote-files=40`): **15/35** pass with 0 `HIGH+`, **2/35** hit only the 40-file inspection cap (`uninspected_high_risk`), and **18/35** trigger review findings on real committed binaries, `SessionStart`/`folderOpen` hooks, workflow download scripts, or non-registry dependencies.
 

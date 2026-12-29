@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.1)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.2)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -21,7 +21,7 @@
 - **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
 - **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.9.1)
+## 점검 범위 (v3.9.2)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
@@ -57,7 +57,7 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 
 ### 방법 A: 선택형 대화식 설치 마법사 (권장 — 직접 범위 선택)
 
-[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.9.1.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
+[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.9.2.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
 
 ```bash
 python scripts/setup.py            # Windows (Linux/macOS는 python3)
@@ -87,7 +87,7 @@ PC에 설치된 AI 에이전트(`Antigravity`, `Claude Code`, `Codex`, `Gemini C
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.9.1"
+$ver  = "v3.9.2"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.9.1
+VER=v3.9.2
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -127,7 +127,7 @@ mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
 python -m unittest discover -s tests -v
 ```
 
-푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 **122개** 단위·회귀 테스트(1차 레드팀 PoC 57건 + v3.9 교차 모델 레드팀 우회 39건·오탐 6건 + v3.9.1 스폿 체크 28건·정상 15건 + B단계 교차 모델 레드팀 우회 32건·오탐 8건 + 래퍼·페이로드 변형 조합 384건 포함, 발견된 우회 사례를 테스트로 계속 추가 중)를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 **134개** 단위·회귀 테스트(1차 레드팀 PoC 57건 + v3.9 교차 모델 레드팀 우회 39건·오탐 6건 + v3.9.1 스폿 체크 28건·정상 15건 + B단계 레드팀 우회 32건·오탐 8건 + 사후 레드팀 우회 31건·오탐 3건 + 래퍼·페이로드 변형 조합 384건 포함, 발견된 우회 사례를 테스트로 계속 추가 중)를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
 
 오탐률 측정([docs/FP_BENCHMARK.md](FP_BENCHMARK.md), 2026-12-24 기준 인기 GitHub 저장소 **35개**, `--github` 기본 `--max-remote-files=40`): **15/35** 통과(`HIGH+` 0건), **2/35**는 40파일 상한 초과(`uninspected_high_risk`)만 발생, **18/35**는 실제 커밋된 실행 파일·`SessionStart`/`folderOpen` 훅·워크플로 다운로드 스크립트·비공식 의존성 등 검토 대상 항목이 탐지되었습니다.
 
