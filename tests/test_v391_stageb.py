@@ -9,6 +9,7 @@ Attack literals are split so self-audit stays clean.
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
@@ -319,6 +320,31 @@ class TestStageBAuditRemote(unittest.TestCase):
             rep = pa.audit_hf_remote("o/r")
         outcome, rc = pa.classify_audit_outcome(rep["findings"], "HIGH")
         self.assertNotEqual(rc, 0, f"overflow/truncation must not PASS: {outcome}")
+
+    def test_print_report_non_utf8_cp1252_stdout_never_crashes(self) -> None:
+        report = {
+            "mode": "local",
+            "target": ".",
+            "checked_files": 1,
+            "findings": [
+                pa._finding("WARN", "skills_surge_mention", "docs/README.ko.md", f"가짜 스킬 ({SKILLS_DOM}) 🚀"),
+            ],
+        }
+        raw_buf = io.BytesIO()
+        cp1252_stream = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+        with mock.patch.object(sys, "stdout", cp1252_stream):
+            pa._print_report(report, as_json=False, fail_on="HIGH", blocked=False, outcome="PASS")
+            cp1252_stream.flush()
+        text_out = raw_buf.getvalue().decode("cp1252")
+        self.assertIn("RESULT: PASS", text_out)
+
+        raw_json_buf = io.BytesIO()
+        cp1252_json_stream = io.TextIOWrapper(raw_json_buf, encoding="cp1252", errors="strict")
+        with mock.patch.object(sys, "stdout", cp1252_json_stream):
+            pa._print_report(report, as_json=True, fail_on="HIGH", blocked=False, outcome="PASS")
+            cp1252_json_stream.flush()
+        parsed = json.loads(raw_json_buf.getvalue().decode("cp1252"))
+        self.assertEqual(parsed["result"], "PASS")
 
 
 if __name__ == "__main__":

@@ -127,7 +127,7 @@ The checksum file comes from the same release, so it protects against corrupted 
 python -m unittest discover -s tests -v
 ```
 
-Every push runs 121 regression & unit tests (covering initial 57 red-team PoCs, 39 v3.9 cross-model red-team bypasses + 6 FP checks, 28 v3.9.1 spot-check attacks + 15 benign checks, 32 stage-B cross-model red-team bypasses + 8 FP checks, and 384 wrapper/payload variant combinations; discovered bypasses are continuously added as regression tests) on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
+Every push runs 122 regression & unit tests (covering initial 57 red-team PoCs, 39 v3.9 cross-model red-team bypasses + 6 FP checks, 28 v3.9.1 spot-check attacks + 15 benign checks, 32 stage-B cross-model red-team bypasses + 8 FP checks, and 384 wrapper/payload variant combinations; discovered bypasses are continuously added as regression tests) on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
 
 False-positive benchmark ([docs/FP_BENCHMARK.md](docs/FP_BENCHMARK.md), 2026-12-24, 35 popular public GitHub repositories in `--github` mode with `--max-remote-files=40`): **15/35** pass with 0 `HIGH+`, **2/35** hit only the 40-file inspection cap (`uninspected_high_risk`), and **18/35** trigger review findings on real committed binaries, `SessionStart`/`folderOpen` hooks, workflow download scripts, or non-registry dependencies.
 

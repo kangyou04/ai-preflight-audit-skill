@@ -127,7 +127,7 @@ mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
 python -m unittest discover -s tests -v
 ```
 
-푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 **121개** 단위·회귀 테스트(1차 레드팀 PoC 57건 + v3.9 교차 모델 레드팀 우회 39건·오탐 6건 + v3.9.1 스폿 체크 28건·정상 15건 + B단계 교차 모델 레드팀 우회 32건·오탐 8건 + 래퍼·페이로드 변형 조합 384건 포함, 발견된 우회 사례를 테스트로 계속 추가 중)를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 **122개** 단위·회귀 테스트(1차 레드팀 PoC 57건 + v3.9 교차 모델 레드팀 우회 39건·오탐 6건 + v3.9.1 스폿 체크 28건·정상 15건 + B단계 교차 모델 레드팀 우회 32건·오탐 8건 + 래퍼·페이로드 변형 조합 384건 포함, 발견된 우회 사례를 테스트로 계속 추가 중)를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
 
 오탐률 측정([docs/FP_BENCHMARK.md](FP_BENCHMARK.md), 2026-12-24 기준 인기 GitHub 저장소 **35개**, `--github` 기본 `--max-remote-files=40`): **15/35** 통과(`HIGH+` 0건), **2/35**는 40파일 상한 초과(`uninspected_high_risk`)만 발생, **18/35**는 실제 커밋된 실행 파일·`SessionStart`/`folderOpen` 훅·워크플로 다운로드 스크립트·비공식 의존성 등 검토 대상 항목이 탐지되었습니다.
 
