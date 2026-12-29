@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-__version__ = "3.9.3"
+__version__ = "3.9.4"
 
 SKILL_NAME = "external-repo-preflight-audit"
 AGY_HOOK_KEY = "preflight-supply-chain-guard"

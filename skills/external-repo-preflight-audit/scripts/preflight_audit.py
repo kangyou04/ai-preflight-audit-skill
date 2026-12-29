@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI Preflight Audit CLI v3.9.3 — read-only supply-chain checks before an AI agent
+"""AI Preflight Audit CLI v3.9.4 — read-only supply-chain checks before an AI agent
 clones, installs, or opens a GitHub repo / local folder / Hugging Face model.
 
 Zero third-party dependencies (Python 3.10+ standard library only).
@@ -37,7 +37,7 @@ try:
 except ImportError:  # pragma: no cover - Python 3.10 fallback
     tomllib = None  # type: ignore[assignment]
 
-__version__ = "3.9.3"
+__version__ = "3.9.4"
 
 SEVERITY_ORDER = {"INFO": 0, "WARN": 1, "HIGH": 2, "CRITICAL": 3}
 
@@ -4537,9 +4537,11 @@ def _resolve_internal_symlink_file(entry: Path, root_real: Path) -> Path | None:
         if not _is_within_root(parent_real, root_real):
             return None
         norm_nxt = Path(os.path.normpath(str(cand if cand.is_absolute() else (parent_real / cand))))
-        if not _is_within_root(norm_nxt, root_real) or not _is_within_root(norm_nxt.parent.resolve(strict=False), root_real):
+        nxt_parent_real = norm_nxt.parent.resolve(strict=False)
+        norm_canon = nxt_parent_real / norm_nxt.name
+        if not _is_within_root(nxt_parent_real, root_real) or not _is_within_root(norm_canon, root_real):
             return None
-        cur = norm_nxt
+        cur = norm_canon
     return None
 
 
@@ -4558,9 +4560,11 @@ def _resolve_internal_symlink_dir(entry: Path, root_real: Path) -> Path | None:
         if not _is_within_root(parent_real, root_real):
             return None
         norm_nxt = Path(os.path.normpath(str(cand if cand.is_absolute() else (parent_real / cand))))
-        if not _is_within_root(norm_nxt, root_real) or not _is_within_root(norm_nxt.parent.resolve(strict=False), root_real):
+        nxt_parent_real = norm_nxt.parent.resolve(strict=False)
+        norm_canon = nxt_parent_real / norm_nxt.name
+        if not _is_within_root(nxt_parent_real, root_real) or not _is_within_root(norm_canon, root_real):
             return None
-        cur = norm_nxt
+        cur = norm_canon
     return None
 
 
@@ -5159,12 +5163,14 @@ def scan_local_path(root: Path) -> dict[str, Any]:
                                             break
                                         cand_t = Path(raw_l)
                                         nxt_t = (cand_t if cand_t.is_absolute() else (cur_p.parent.resolve(strict=False) / cand_t))
+                                        nxt_parent_real = nxt_t.parent.resolve(strict=False)
                                         nxt_real = nxt_t.resolve(strict=False)
-                                        if not _is_within_root(nxt_real, root_real):
+                                        if not _is_within_root(nxt_parent_real, root_real) or not _is_within_root(nxt_real, root_real):
                                             findings.append(_finding("CRITICAL", "symlink_escape", vrel, f"Nested symlink escapes target root -> {raw_l[:120]}"))
                                             break
-                                        if nxt_t.is_symlink():
-                                            cur_p = nxt_t
+                                        nxt_canon = nxt_parent_real / nxt_t.name
+                                        if nxt_canon.is_symlink():
+                                            cur_p = nxt_canon
                                             continue
                                         resolved_t = nxt_real
                                         break

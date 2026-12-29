@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.3)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.4)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -21,7 +21,7 @@
 - **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
 - **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.9.3)
+## 점검 범위 (v3.9.4)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
@@ -57,7 +57,7 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 
 ### 방법 A: 선택형 대화식 설치 마법사 (권장 — 직접 범위 선택)
 
-[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.9.3.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
+[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.9.4.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
 
 ```bash
 python scripts/setup.py            # Windows (Linux/macOS는 python3)
@@ -87,7 +87,7 @@ PC에 설치된 AI 에이전트(`Antigravity`, `Claude Code`, `Codex`, `Gemini C
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.9.3"
+$ver  = "v3.9.4"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.9.3
+VER=v3.9.4
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"

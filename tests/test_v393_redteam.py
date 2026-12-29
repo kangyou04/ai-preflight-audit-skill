@@ -300,6 +300,32 @@ class TestV393Auditor(unittest.TestCase):
         )
         self.assertIn("CRITICAL:workflow_pwn_request", _high(wf_rep))
 
+    def test_windows_83_short_path_symlink_resolution(self) -> None:
+        # Simulate os.readlink() returning an uncanonicalized parent alias (like Windows 8.3 RUNNER~1)
+        real_resolve = Path.resolve
+
+        def fake_resolve(self_p: Path, strict: bool = False) -> Path:
+            s = str(self_p)
+            if "RUNNER~1" in s:
+                return real_resolve(Path(s.replace("RUNNER~1", "runneradmin")), strict=strict)
+            return real_resolve(self_p, strict=strict)
+
+        short_root = Path("C:/Users/RUNNER~1/tmp/repo") if os.name == "nt" else Path("/tmp/RUNNER~1/repo")
+        long_root = Path("C:/Users/runneradmin/tmp/repo") if os.name == "nt" else Path("/tmp/runneradmin/repo")
+        short_entry = long_root / ".vscode"
+        short_link_target = str(short_root / "misc" / "vsc")
+
+        with (
+            mock.patch.object(Path, "is_symlink", lambda self_p: str(self_p) == str(short_entry)),
+            mock.patch.object(Path, "is_dir", lambda self_p: str(self_p) == str(long_root / "misc" / "vsc")),
+            mock.patch.object(Path, "resolve", fake_resolve),
+            mock.patch("os.readlink", return_value=short_link_target),
+        ):
+            res = pa._resolve_internal_symlink_dir(short_entry, long_root)
+            res_f = pa._resolve_internal_symlink_file(short_entry, long_root)
+        self.assertEqual(res, long_root / "misc" / "vsc")
+        self.assertIsNone(res_f)
+
     def test_skills_docs_url_not_false_positive(self) -> None:
         rep = _scan({"AGENTS.md": f"Read https://{SKILLS_DOM}/docs to learn how to install skills locally.\n"})
         self.assertEqual(_high(rep), [])

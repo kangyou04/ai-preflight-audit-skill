@@ -34,7 +34,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Sequence
 
-__version__ = "3.9.3"
+__version__ = "3.9.4"
 
 MAX_UNWRAP_DEPTH = 10
 MAX_TRANSPARENT_UNWRAPS = 24

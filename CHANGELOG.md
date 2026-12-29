@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.9.4 — 2026-12-29
+
+### Windows 8.3 short-path canonicalization fix for absolute internal symlinks
+- **`scripts/preflight_audit.py`:** `_resolve_internal_symlink_dir`, `_resolve_internal_symlink_file`, and nested-symlink resolution in `scan_local_path` now resolve `norm_nxt.parent` before `_is_within_root()` containment checks (preserving the final path component unresolved for multi-hop inspection). Fixes `windows-latest` CI failure where `os.readlink()` returned an 8.3 short path (`RUNNER~1`) against a long-form `root_real` (`runneradmin`), causing valid absolute internal symlinks inside symlinked directories to be skipped silently.
+
 ## v3.9.3 — 2026-12-29
 
 ### Post-v3.9.2 red-team hardening: trusted guard audit path, `urlsplit` loopback check, quote-aware heredocs, git/env/registry parity, nested symlinks, MIME Base64, HF `.npz`/`.mar`, workflow pwn-request & 2 FP fixes
