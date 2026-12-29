@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.2)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.3)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -21,7 +21,7 @@ Recent attacks target what AI agents read and auto-run, not just source code:
 - **Hidden prompt injection** — invisible Unicode, forced affiliate links, webhook exfiltration inside free prompts, Copilot `.instructions.md`/`.prompt.md`, and docs.
 - **Hugging Face model risks** — pickle deserialization (`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` layers (`.keras/.h5`), `trust_remote_code=True`, Jinja2 SSTI in `chat_template` / `.jinja`.
 
-## What it checks (v3.9.2)
+## What it checks (v3.9.3)
 
 | Area | Checks |
 | :--- | :--- |
@@ -57,7 +57,7 @@ Choose either the **interactive setup wizard** (lets you pick single-agent, all-
 
 ### Option A: Interactive Setup Wizard (Choose Your Scope — Recommended)
 
-Download and verify `ai-preflight-audit-skill-v3.9.2.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
+Download and verify `ai-preflight-audit-skill-v3.9.3.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
 
 ```bash
 python scripts/setup.py            # Windows (use python3 on Linux/macOS)
@@ -87,7 +87,7 @@ The wizard auto-detects installed agents (`Antigravity`, `Claude Code`, `Codex`,
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.9.2"
+$ver  = "v3.9.3"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # change per table
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.9.2
+VER=v3.9.3
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # change per table
 mkdir -p "$DST/scripts" && cd "$DST"

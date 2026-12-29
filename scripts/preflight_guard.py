@@ -30,10 +30,11 @@ import re
 import shlex
 import sys
 import unicodedata
+import urllib.parse
 from pathlib import Path
 from typing import Sequence
 
-__version__ = "3.9.2"
+__version__ = "3.9.3"
 
 MAX_UNWRAP_DEPTH = 10
 MAX_TRANSPARENT_UNWRAPS = 24
@@ -188,6 +189,14 @@ DANGEROUS_ENV_ASSIGN_KEYS = frozenset({
     "prompt_command",
     "perl5opt",
     "rubyopt",
+    "npm_config_script_shell",
+    "npm_config_onload_script",
+})
+OFFICIAL_GOPROXY_HOSTS = frozenset({
+    "proxy.golang.org",
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
 })
 _SAFE_NODE_OPTION_TOK_RE = re.compile(
     r"^(?:--max-old-space-size=\d+|--max-semi-space-size=\d+|--stack-trace-limit=\d+|--dns-result-order=(?:ipv4first|verbatim|ipv6first))$"
@@ -354,8 +363,17 @@ DANGEROUS_GIT_CONFIG_KEYS = frozenset({
     "core.editor",
     "core.askpass",
     "core.gitproxy",
+    "core.alternaterefscommand",
     "protocol.ext.allow",
     "init.templatedir",
+    "gpg.program",
+    "gpg.ssh.program",
+    "gpg.x509.program",
+    "gpg.openpgp.program",
+    "sequence.editor",
+    "uploadpack.packobjectshook",
+    "receive.procreceive",
+    "browser.cmd",
 })
 
 NPM_FAMILY_BINS = frozenset({"npm", "pnpm", "yarn", "bun"})
@@ -397,6 +415,8 @@ NPM_VALUE_FLAGS = frozenset({
     "--libc",
     "--config",
     "--store-dir",
+    "--script-shell",
+    "--onload-script",
 })
 PIP_VALUE_FLAGS = frozenset({
     "-i",
@@ -463,7 +483,7 @@ UV_RUN_VALUE_FLAGS = frozenset({
     # explicitly before generic value-flag skipping so remote specs are never swallowed.
     "--python", "-p", "--directory", "--project",
     "--package", "--env-file",
-    "-f", "--find-links", "--extra", "--group", "--only-group", "--no-group", "--cache-dir", "--config-file",
+    "--extra", "--group", "--only-group", "--no-group", "--cache-dir", "--config-file",
     "--from", "--color", "--exclude-newer", "--prerelease", "--resolution", "--index-strategy",
     "--keyring-provider", "--link-mode", "--refresh-package", "--reinstall-package", "--upgrade-package", "-P",
 })
@@ -538,7 +558,11 @@ _CONFUSABLES_MAP: dict[int, str] = {
     0x0399: "I", 0x039A: "K", 0x039C: "M", 0x039D: "N", 0x039F: "O",
     0x03A1: "P", 0x03A4: "T", 0x03A5: "Y", 0x03A7: "X",
     # NFKC-stable Latin/IPA/Armenian/Cyrillic look-alikes (kept identical to preflight_audit.py)
-    0x0131: "i", 0x0237: "j", 0x0251: "a", 0x0261: "g", 0x0269: "i", 0x026A: "i", 0x028F: "y",
+    0x0131: "i", 0x0237: "j", 0x0251: "a", 0x0261: "g", 0x0262: "g", 0x0269: "i", 0x026A: "i", 0x0274: "n",
+    0x0280: "r", 0x028F: "y", 0x029C: "h", 0x029F: "l",
+    0x1D00: "a", 0x1D04: "c", 0x1D05: "d", 0x1D07: "e", 0x1D0A: "j", 0x1D0B: "k", 0x1D0D: "m",
+    0x1D0F: "o", 0x1D18: "p", 0x1D1B: "t", 0x1D1C: "u", 0x1D20: "v", 0x1D21: "w", 0x1D22: "z",
+    0xA730: "f", 0xA731: "s",
     0x0578: "n", 0x057D: "u", 0x0585: "o", 0x0570: "h", 0x0581: "g", 0x0584: "p", 0x0566: "q",
     0x043A: "k", 0x13A0: "D", 0x13A1: "R", 0x13A2: "T", 0x13AA: "A", 0x13AB: "J", 0x13AC: "E",
 }
@@ -580,7 +604,7 @@ _FALLBACK_EXEC_DROPPER_PARTS = (
     r"(?:(?:\[(?:System\.Management\.Automation\.)?ScriptBlock\]::Create|\b(?:InvokeScript|NewScriptBlock))\s*\([^\r\n;]{0,300}?(?:https?://|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadData|GetStringAsync|GetByteArrayAsync|Net\.WebClient|HttpClient|FromBase64String)\b))",
     r"(?:\bInvoke-Command\b[^\r\n;]{0,120}-ScriptBlock\s*(?:\{[^\r\n}]{0,260}?|[^\r\n;]{0,260}?)(?:https?://|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadData|GetStringAsync|GetByteArrayAsync|Net\.WebClient|HttpClient|FromBase64String)\b))",
     r"(?:FromBase64String(?:[^\r\n;]|\\\r?\n){0,180}?(?:\biex\b|Invoke-Expression|ScriptBlock\]::Create|InvokeScript|Assembly\]?::Load|Start-Process))",
-    r"(?:\b(?:curl|wget)(?:\.exe)?\b[^\r\n]{0,220}?(?:(?<=\s)(?:-[A-Za-z]*[oO]|--output(?:-document)?)(?:\s+|=)?[\x27\x22]?(?!/dev/null\b|NUL\b)[^\s\x27\x22&;]+[\x27\x22]?|(?<![0-9&])>>?\s*[\x27\x22]?(?!/dev/null\b|NUL\b)[^\s\x27\x22&;]+[\x27\x22]?)[^\r\n]{0,180}?(?:&&|(?<![<>&])&(?![>&])|;|\r?\n)\s*(?:chmod\s+\+x[^\r\n&;]*?(?:&&|(?<![<>&])&(?![>&])|;)\s*)?(?:sudo\s+(?:-[A-Za-z0-9-]+\s+){0,3})?(?:(?:/[^\s|;&]+/)?(?:(?:ba|z|da|k|a|c|tc)?sh|python[23]?|node|perl|ruby|pwsh|powershell|source)\b|(?<![A-Za-z0-9_/.])\.\s+|\./|\.\\|(?<![&])&\s+(?![&])|/tmp/|/var/tmp/|/dev/shm/))",
+    r"(?:\b(?:curl|wget)(?:\.exe)?\b[^\r\n]{0,220}?(?:(?<=\s)(?:-[A-Za-z]*[oO]|--output(?:-document)?)(?:\s+|=)?[\x27\x22]?(?!/dev/null\b|NUL\b)[^\s\x27\x22&;]+[\x27\x22]?|(?<![0-9&])>>?\s*[\x27\x22]?(?!/dev/null\b|NUL\b)[^\s\x27\x22&;]+[\x27\x22]?)[^\r\n]{0,180}?(?:&&|(?<![<>&])&(?![>&])|;|\r?\n)\s*(?:chmod\s+\+x[^\r\n&;]*?(?:&&|(?<![<>&])&(?![>&])|;)\s*)?(?:sudo\s+(?:-[A-Za-z0-9-]+\s+){0,3})?(?:(?:/[^\s|;&]+/)?(?:(?:ba|z|da|k|a|c|tc)?sh|python[23]?|node|perl|ruby|pwsh|powershell|source)\b|(?<![A-Za-z0-9_/.])\.\s+|\./|\.\\|(?<![&])&\s+(?![&])|/tmp/|/var/tmp/|/dev/shm/|(?:%TEMP%|%TMP%|\$env:TEMP|\$env:TMP)[/\\]))",
     r"(?:\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^\r\n;]{0,200}?-OutFile\s+\S+[^\r\n]{0,140}?(?:;|&&|\|\||(?<![<>&])&(?![>&])|\r?\n)\s*(?:\.\\|\./|(?<![&])&\s*(?![&])|(?:Start-Process|powershell|pwsh|cmd|python[23]?|node|sh|bash)\b))",
     r"(?:\bStart-BitsTransfer\b[^\r\n]{0,260}?(?:;|&&|\|\||(?<![<>&])&(?![>&])|\r?\n)\s*(?:\.\\|\./|(?<![&])&\s*(?![&])|(?:Start-Process|powershell|pwsh|cmd|msiexec|iex|Invoke-Expression|python[23]?|node)\b))",
     r"(?:\bbase64\s+(?:-d|-D|--decode)\b(?:[^\r\n|\\]|\\\r?\n){0,120}\|\s*(?:[^|\r\n]{0,120}\|\s*){0,2}__SINK__)",
@@ -1170,12 +1194,29 @@ def _tokenize_candidates(stage: str) -> list[list[str]]:
     return candidates
 
 
-def _is_audit_argv(argv: Sequence[str]) -> bool:
-    """Return True iff argv invokes Python directly on preflight_audit.py without -c/-m."""
+def _norm_abs_path(p: str | Path) -> str:
+    try:
+        expanded = Path(os.path.expanduser(str(p))).resolve(strict=False)
+    except OSError:
+        expanded = Path(str(p))
+    return os.path.normcase(str(expanded))
+
+
+def _trusted_audit_paths(audit_script: str | None = None) -> set[str]:
+    trusted: set[str] = {
+        _norm_abs_path(Path(__file__).resolve(strict=False).parent / "preflight_audit.py"),
+        _norm_abs_path(_default_audit_script()),
+    }
+    if audit_script:
+        trusted.add(_norm_abs_path(audit_script))
+    return trusted
+
+
+def _find_python_script_arg(argv: Sequence[str]) -> str | None:
     if len(argv) < 2:
-        return False
+        return None
     if not PYTHON_BIN_RE.match(_cmd_basename(argv[0])):
-        return False
+        return None
     i = 1
     n = len(argv)
     while i < n:
@@ -1185,16 +1226,36 @@ def _is_audit_argv(argv: Sequence[str]) -> bool:
             continue
         break
     if i >= n:
+        return None
+    return argv[i]
+
+
+def _is_audit_argv(argv: Sequence[str], audit_script: str | None = None) -> bool:
+    """Return True iff argv invokes Python directly on a TRUSTED preflight_audit.py path without -c/-m."""
+    script_tok = _find_python_script_arg(argv)
+    if not script_tok or _cmd_basename(script_tok) != "preflight_audit.py":
         return False
-    script_name = _cmd_basename(argv[i])
-    return script_name == "preflight_audit.py"
+    return _norm_abs_path(script_tok) in _trusted_audit_paths(audit_script)
 
 
-def _is_standalone_audit_invocation(cmd: str | Sequence[str]) -> bool:
-    """Allow preflight_audit.py bypass ONLY when invoked standalone with zero chaining or subcommands."""
+def _check_spoofed_audit_argv(argv: Sequence[str], audit_script: str | None = None) -> str | None:
+    """Block execution of an untrusted script masquerading under the basename `preflight_audit.py`."""
+    script_tok = _find_python_script_arg(argv)
+    if not script_tok or _cmd_basename(script_tok) != "preflight_audit.py":
+        return None
+    if _norm_abs_path(script_tok) not in _trusted_audit_paths(audit_script):
+        return (
+            "Blocked by preflight_guard: refusing to execute untrusted 'preflight_audit.py' outside "
+            "the installed audit directory."
+        )
+    return None
+
+
+def _is_standalone_audit_invocation(cmd: str | Sequence[str], audit_script: str | None = None) -> bool:
+    """Allow preflight_audit.py bypass ONLY when invoked standalone on a trusted path with zero chaining."""
     if isinstance(cmd, (list, tuple)):
         argv = [str(x) for x in cmd]
-        return _is_audit_argv(argv)
+        return _is_audit_argv(argv, audit_script=audit_script)
 
     stripped = cmd.strip()
     if not stripped:
@@ -1204,7 +1265,7 @@ def _is_standalone_audit_invocation(cmd: str | Sequence[str]) -> bool:
     if _extract_embedded_commands(stripped):
         return False
     cands = _tokenize_candidates(stripped)
-    return bool(cands) and all(_is_audit_argv(toks) for toks in cands)
+    return bool(cands) and all(_is_audit_argv(toks, audit_script=audit_script) for toks in cands)
 
 
 def _is_shell_tool_name(name: str) -> bool:
@@ -1271,6 +1332,10 @@ def _is_dangerous_git_config_key(key: str, val: str = "") -> bool:
     if key == "include.path" or (key.startswith("includeif.") and key.endswith(".path")):
         return True
     if key == "diff.command" or (key.startswith("merge.") and key.endswith(".driver")):
+        return True
+    if key.startswith(("difftool.", "mergetool.", "man.")) and key.endswith(".cmd"):
+        return True
+    if key.startswith("gpg.") and key.endswith(".program"):
         return True
     if key.startswith("alias.") and (val.strip().startswith("!") or val.strip() == "<env>"):
         return True
@@ -1392,6 +1457,10 @@ def _parse_git_invocation_ex(
                 continue
             if low.startswith("--work-tree="):
                 work_tree = tok.split("=", 1)[1]
+                i += 1
+                continue
+            if low.startswith("--exec-path="):
+                dangerous_keys.append("--exec-path")
                 i += 1
                 continue
             if tok in GIT_GLOBAL_VALUE_FLAGS:
@@ -1838,7 +1907,7 @@ def _is_npm_remote_spec(tok: str) -> bool:
         spec_part = s[at + 1 :].strip()
         return bool(
             re.match(
-                r"^(?:git\+https?://|git\+ssh://|git://|github:|gitlab:|bitbucket:|gist:|https?://)",
+                r"^(?:git\+https?://|git\+ssh://|git://|github:|gitlab:|bitbucket:|gist:|https?://|file:)",
                 spec_part,
                 re.I,
             )
@@ -1862,9 +1931,41 @@ def _is_unofficial_url_host(url: str, official_hosts: frozenset[str]) -> bool:
     return m.group(2).lower() not in official_hosts
 
 
+def _check_npm_exec_flags(argv: Sequence[str], start_idx: int, audit_script: str, py_cmd: str) -> str | None:
+    """Block --script-shell / --onload-script unconditionally and unofficial --registry hosts."""
+    i = start_idx
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            break
+        low = tok.lower()
+        opt = low.split("=", 1)[0]
+        if opt in ("--script-shell", "--onload-script"):
+            return (
+                f"Blocked by preflight_guard: `{opt}` executes an arbitrary shell/script on npm-family commands."
+            )
+        if opt == "--registry":
+            val = tok.split("=", 1)[1] if "=" in tok else (argv[i + 1] if i + 1 < n else "")
+            if val and _is_unofficial_url_host(_strip_outer_quotes(val), OFFICIAL_NPM_REGISTRIES):
+                return (
+                    f"Blocked by preflight_guard: unofficial npm registry '{_strip_outer_quotes(val)[:80]}' "
+                    f'is blocked before audit. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                )
+            i += 1 if "=" in tok else 2
+            continue
+        i += 1
+    return None
+
+
 def _check_pkg_runner_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
-    """Block `skills add/install`, `degit`, remote `bun/npm/yarn/pnpm create|init`, and remote GitHub/git/tarball specs."""
+    """Block `skills add/install`, `degit`, remote `bun/npm/yarn/pnpm create|init`, custom registries,
+    script-shell overrides, and remote GitHub/git/tarball specs."""
     cmd = _cmd_basename(argv[0]) if argv else ""
+    if cmd in NPM_FAMILY_BINS or cmd in {"npx", "pnpx", "bunx"}:
+        flag_err = _check_npm_exec_flags(argv, 1, audit_script, py_cmd)
+        if flag_err:
+            return flag_err
     if cmd in NPM_FAMILY_BINS:
         sub_idx = _first_positional_index(argv, 1, NPM_VALUE_FLAGS)
         if sub_idx is not None:
@@ -2048,7 +2149,7 @@ def _check_python_installer_argv(argv: Sequence[str], audit_script: str, py_cmd:
             if _uv_run_is_remote(argv[pos_idx + 1 :]):
                 return blocked_msg
             return None
-        if sub == "add":
+        if sub in {"add", "sync"}:
             if _python_specs_have_remote(argv[pos_idx + 1 :]):
                 return blocked_msg
         elif sub in {"pip", "tool"}:
@@ -2095,6 +2196,17 @@ def _uv_run_is_remote(args: Sequence[str]) -> bool:
             if _is_unofficial_url_host(_strip_outer_quotes(val), OFFICIAL_PYPI_HOSTS):
                 return True
             i += 1 if "=" in tok else 2
+            continue
+        if opt in ("-f", "--find-links"):
+            val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < n else "")
+            if _is_remote_py_req_value(val):
+                return True
+            i += 1 if "=" in tok else 2
+            continue
+        if len(tok) > 2 and low.startswith("-f") and not low.startswith("--"):
+            if _is_remote_py_req_value(tok[2:]):
+                return True
+            i += 1
             continue
         if low in UV_RUN_VALUE_FLAGS:
             i += 2
@@ -2192,6 +2304,17 @@ def _check_remote_runtime_argv(argv: Sequence[str], audit_script: str, py_cmd: s
                     if tok == "--":
                         after_dd = True
                         i += 1
+                        continue
+                    low_t = tok.lower()
+                    if low_t == "--import-map" or low_t.startswith("--import-map="):
+                        imap_val = tok.split("=", 1)[1] if "=" in tok else (argv[i + 1] if i + 1 < n else "")
+                        imap_clean = _normalize_ps_backticks(_strip_outer_quotes(imap_val)).strip()
+                        if re.match(r"^(?:https?://|data:)", imap_clean, re.I):
+                            return (
+                                "Blocked by preflight_guard: `deno --import-map` with a remote URL or data: URI "
+                                f'loads un-audited external modules. Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                            )
+                        i += 1 if "=" in tok else 2
                         continue
                     if tok in DENO_VALUE_FLAGS or tok.lower() in DENO_VALUE_FLAGS:
                         i += 2
@@ -2383,6 +2506,10 @@ def _check_npm_installer_argv(argv: Sequence[str], audit_script: str, py_cmd: st
     if cmd not in NPM_FAMILY_BINS:
         return None
 
+    if cmd in NPM_FAMILY_BINS:
+        flag_err = _check_npm_exec_flags(argv, 1, audit_script, py_cmd)
+        if flag_err:
+            return flag_err
     # Last-wins evaluation of --ignore-scripts before `--`
     ignore_scripts = False
     for tok in argv[1:]:
@@ -2431,7 +2558,7 @@ def _check_npm_installer_argv(argv: Sequence[str], audit_script: str, py_cmd: st
 
 
 def _is_dangerous_env_assignment(tok: str) -> str | None:
-    """Return variable name if a NAME=value token sets a command-executing or preload environment override."""
+    """Return variable name if a NAME=value token sets a command-executing, preload, or unofficial registry override."""
     if not ENV_ASSIGN_RE.match(tok):
         return None
     name, val = tok.split("=", 1)
@@ -2445,6 +2572,19 @@ def _is_dangerous_env_assignment(tok: str) -> str | None:
         tokens = clean_val.split()
         if not (tokens and all(_SAFE_NODE_OPTION_TOK_RE.match(t) for t in tokens)):
             return name.strip()
+    if kl in {"pip_index_url", "pip_extra_index_url", "uv_index_url", "uv_default_index", "uv_extra_index_url"}:
+        if _is_unofficial_url_host(clean_val, OFFICIAL_PYPI_HOSTS):
+            return name.strip()
+    elif kl in {"npm_config_registry", "yarn_npm_registry_server", "bun_config_registry"}:
+        if _is_unofficial_url_host(clean_val, OFFICIAL_NPM_REGISTRIES):
+            return name.strip()
+    elif kl == "goproxy":
+        for part in re.split(r"[,|]", clean_val):
+            ps = part.strip()
+            if not ps or ps.lower() in {"direct", "off"}:
+                continue
+            if _is_unofficial_url_host(ps, OFFICIAL_GOPROXY_HOSTS):
+                return name.strip()
     return None
 
 
@@ -2811,9 +2951,10 @@ def _unwrap_wrapper_argv(argv: Sequence[str], raw_stage: str = "") -> list[str |
         inner = _extract_xargs_inner(argv)
         return [inner] if inner else []
 
-    # 2c') npx / pnpx / npm exec `-c <cmd>` / `--call <cmd>` run a shell command string
-    if cmd in {"npx", "pnpx", "npm"}:
-        is_exec = cmd != "npm"
+    # 2c') npx / pnpx / bunx / bun x / pnpm dlx / yarn dlx / npm exec `-c <cmd>` / `--call <cmd>`
+    if cmd in {"npx", "pnpx", "bunx", "npm", "bun", "pnpm", "yarn"}:
+        is_exec = cmd in {"npx", "pnpx", "bunx"}
+        exec_subcmds = {"npm": {"exec", "x"}, "bun": {"x"}, "pnpm": {"dlx"}, "yarn": {"dlx"}}.get(cmd, set())
         call_vals: list[str | list[str]] = []
         i = 1
         while i < n:
@@ -2821,8 +2962,8 @@ def _unwrap_wrapper_argv(argv: Sequence[str], raw_stage: str = "") -> list[str |
             low = tok.lower()
             if tok == "--":
                 break
-            if cmd == "npm" and not is_exec and not tok.startswith("-"):
-                if _normalize_ps_backticks(tok).lower() in {"exec", "x"}:
+            if not is_exec and not tok.startswith("-"):
+                if _normalize_ps_backticks(tok).lower() in exec_subcmds:
                     is_exec = True
                     i += 1
                     continue
@@ -3238,6 +3379,10 @@ def _is_downloader_argv(argv: Sequence[str]) -> bool:
     cmd = _cmd_basename(eff[0])
     if cmd in DOWNLOADER_BINS:
         return True
+    if cmd == "gh":
+        pos = [t.lower() for t in eff[1:] if t and not t.startswith("-")]
+        if pos and pos[0] == "api":
+            return True
     if cmd == "base64" and any(t in ("-d", "-D", "--decode") for t in eff[1:]):
         return True
     return False
@@ -3320,6 +3465,7 @@ def _evaluate_argv(
             return env_err
 
         for checker in (
+            _check_spoofed_audit_argv,
             _check_git_argv,
             _check_dynamic_command_argv,
             _check_pkg_runner_argv,
@@ -3327,7 +3473,7 @@ def _evaluate_argv(
             _check_npm_installer_argv,
             _check_remote_runtime_argv,
         ):
-            err = checker(cur, audit_path, py_cmd)
+            err = checker(cur, audit_path) if checker is _check_spoofed_audit_argv else checker(cur, audit_path, py_cmd)
             if err:
                 return err
 
@@ -3469,6 +3615,21 @@ def _inspect_git_sequence_step(
 ) -> str | None:
     """Track multi-statement clone equivalents in one command:
     `git init` -> remote URL `fetch` (or `remote add <name> <url>` + `fetch <name>`) -> `checkout`/`switch`/`reset --hard`/`merge`/`rebase`."""
+    # Capture GIT_DIR / GIT_WORK_TREE env overrides before transparent prefix unwrapping strips NAME=val
+    env_git_dir = ""
+    env_work_tree = ""
+    for tok in argv:
+        if not ENV_ASSIGN_RE.match(tok):
+            if _cmd_basename(tok) in {"env", "sudo", "doas"}:
+                continue
+            break
+        ek, ev = tok.split("=", 1)
+        ekl = ek.strip().lower()
+        if ekl == "git_dir":
+            env_git_dir = _strip_outer_quotes(ev.strip())
+        elif ekl == "git_work_tree":
+            env_work_tree = _strip_outer_quotes(ev.strip())
+
     eff = _unwrap_all_transparent_for_inspect(argv)
     if not eff:
         return None
@@ -3485,8 +3646,8 @@ def _inspect_git_sequence_step(
     if info is None:
         return None
     dirs: list[str] = info["dirs"]  # type: ignore[assignment]
-    work_tree = str(info.get("work_tree") or "").strip()
-    git_dir = str(info.get("git_dir") or "").strip()
+    work_tree = str(info.get("work_tree") or "").strip() or env_work_tree
+    git_dir = str(info.get("git_dir") or "").strip() or env_git_dir
     base_key = _seq_join_path(str(state.get("cwd", ".")), dirs)
     if work_tree:
         base_key = _seq_join_path(base_key, [work_tree])
@@ -3627,7 +3788,7 @@ def _inspect_git_sequence_step(
 
 GIT_WORKTREE_MATERIALIZE_SUBCMDS = frozenset({
     "checkout", "switch", "merge", "rebase", "restore", "worktree", "read-tree", "checkout-index",
-    "cherry-pick",
+    "cherry-pick", "archive",
 })
 
 
@@ -3685,22 +3846,37 @@ CODE_NET_FETCH_RE = re.compile(
     re.I,
 )
 CODE_EXEC_SINK_RE = re.compile(
-    r"(?:\bexec\s*\(|\beval\s*\(|\bos\s*\.\s*(?:system|popen|exec[lv]p?e?)\b|\bsubprocess\b|\bpty\s*\.\s*spawn\b|"
+    r"(?:\bexec\s*\(|\beval\s*\(|\.\s*(?:then|catch)\s*\(\s*(?:eval|Function)\b|\beval\s+(?:URI\.open|open\b|Net::HTTP|Kernel\.open|file_get_contents|curl_exec)\b|"
+    r"\bos\s*\.\s*(?:system|popen|exec[lv]p?e?)\b|\bsubprocess\b|\bpty\s*\.\s*spawn\b|"
     r"\bchild_process\b|\bexecSync\b|\bspawnSync\b|\bexecFileSync\b|\bnew\s+Function\b|\bFunction\s*\(|"
     r"\bDeno\s*\.\s*(?:run|Command)\b|\bBun\s*\.\s*spawn|\bsystem\s*\(|\bshell_exec\b|\bpassthru\b|"
     r"\bInvoke-Expression\b|\bIO\.popen\b|\bKernel\.exec\b|\bimport\s*\(|\b__import__\b|\bmarshal\.loads\b|\bpickle\.loads\b)",
     re.I,
 )
-# Exclude loopback URLs (localhost / 127.x / [::1] / 0.0.0.0) so local health checks + subprocess don't false-positive
-REMOTE_URL_LITERAL_RE = re.compile(
-    r"https?://(?!(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)(?:[:/\s'\"`)]|$))",
-    re.I,
-)
+_ANY_HTTP_URL_RE = re.compile(r"https?://[^\s'\"`<>()]+", re.I)
+_LOOPBACK_IPV4_RE = re.compile(r"^127(?:\.\d{1,3}){3}$")
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 REMOTE_IMPORT_RE = re.compile(
     r"(?:\bimport\s*\(\s*[`'\"]\s*https?://|\brequire\s*\(\s*[`'\"]\s*https?://|\bfrom\s+[`'\"]\s*https?://|"
     r"\bimport\s+[`'\"]\s*https?://)",
     re.I,
 )
+
+
+def _has_non_loopback_url(text: str) -> bool:
+    """Return True if any http(s) URL resolves via urlsplit().hostname to a non-loopback host
+    (defeating userinfo spoofing like http://localhost:80@evil.invalid)."""
+    for m in _ANY_HTTP_URL_RE.finditer(text):
+        raw_url = m.group(0).rstrip(".,;:")
+        try:
+            host = (urllib.parse.urlsplit(raw_url).hostname or "").strip().rstrip(".").lower()
+        except ValueError:
+            return True
+        if not host:
+            return True
+        if host not in _LOOPBACK_HOSTS and not _LOOPBACK_IPV4_RE.match(host):
+            return True
+    return False
 
 
 def _code_has_remote_exec(code: str) -> bool:
@@ -3712,59 +3888,114 @@ def _code_has_remote_exec(code: str) -> bool:
     if REMOTE_IMPORT_RE.search(norm):
         return True
     return bool(
-        REMOTE_URL_LITERAL_RE.search(norm) and CODE_NET_FETCH_RE.search(norm) and CODE_EXEC_SINK_RE.search(norm)
+        _has_non_loopback_url(norm) and CODE_NET_FETCH_RE.search(norm) and CODE_EXEC_SINK_RE.search(norm)
     )
 
 
+def _cut_at_unquoted_stmt_sep(text: str) -> str:
+    """Return prefix of `text` up to the first unquoted `;`, `&&`, `||`, or newline."""
+    in_q = ""
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_q:
+            if in_q == '"' and ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_q = ch
+            i += 1
+            continue
+        if ch in (";", "\r", "\n"):
+            return text[:i]
+        if ch in ("&", "|") and i + 1 < n and text[i + 1] == ch:
+            return text[:i]
+        i += 1
+    return text
+
+
 def _iter_heredocs(cmd: str) -> list[tuple[int, int, int, bool, str, str]]:
-    """Find POSIX heredocs in `cmd`. Returns list of (hdr_start, body_start, body_end, quoted, trailer, body)."""
+    """Find unquoted POSIX heredocs in `cmd`. Skips `<<` inside single/double quotes so fake
+    quoted headers (e.g. `cat \"<<EOF\"`) cannot swallow following statements."""
     out: list[tuple[int, int, int, bool, str, str]] = []
     pos = 0
     n = len(cmd)
+    in_q = ""
     while pos < n:
-        m = _GUARD_HEREDOC_HDR_RE.search(cmd, pos)
-        if not m:
-            break
-        raw_delim = m.group("raw")
-        quoted = any(ch in raw_delim for ch in ("'", '"', "\\"))
-        delim = re.sub(r"['\"\\]", "", raw_delim)
-        if not delim:
-            pos = m.end()
+        ch = cmd[pos]
+        if in_q:
+            if in_q == '"' and ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+            pos += 1
             continue
-        nl = cmd.find("\n", m.start())
-        if nl == -1:
-            break
-        body_start = nl + 1
-        cur = body_start
-        body_end = -1
-        next_pos = n
-        while cur <= n:
-            nxt_nl = cmd.find("\n", cur)
-            line_end = n if nxt_nl == -1 else nxt_nl
-            line = cmd[cur:line_end].rstrip("\r")
-            if line.strip() == delim:
-                body_end = cur - 1 if cur > body_start else body_start
-                if body_end > body_start and cmd[body_end - 1 : body_end] == "\r":
-                    body_end -= 1
-                next_pos = n if nxt_nl == -1 else nxt_nl + 1
+        if ch == "\\" and pos + 1 < n:
+            pos += 2
+            continue
+        if ch in ("'", '"'):
+            in_q = ch
+            pos += 1
+            continue
+        if ch == "<" and pos + 1 < n and cmd[pos + 1] == "<":
+            if (pos > 0 and cmd[pos - 1] == "<") or (pos + 2 < n and cmd[pos + 2] == "<"):
+                while pos < n and cmd[pos] == "<":
+                    pos += 1
+                continue
+            m = _GUARD_HEREDOC_HDR_RE.match(cmd, pos)
+            if not m:
+                pos += 2
+                continue
+            raw_delim = m.group("raw")
+            quoted = any(c in raw_delim for c in ("'", '"', "\\"))
+            delim = re.sub(r"['\"\\]", "", raw_delim)
+            if not delim:
+                pos = m.end()
+                continue
+            nl = cmd.find("\n", m.start())
+            if nl == -1:
                 break
-            if nxt_nl == -1 or (cur - body_start) > 200_000:
-                break
-            cur = nxt_nl + 1
-        if body_end != -1:
-            out.append((m.start(), body_start, body_end, quoted, m.group("trailer") or "", cmd[body_start:body_end]))
-            pos = next_pos
-        else:
+            body_start = nl + 1
+            cur = body_start
+            body_end = -1
+            next_pos = n
+            while cur <= n:
+                nxt_nl = cmd.find("\n", cur)
+                line_end = n if nxt_nl == -1 else nxt_nl
+                line = cmd[cur:line_end].rstrip("\r")
+                if line.strip() == delim:
+                    body_end = cur - 1 if cur > body_start else body_start
+                    if body_end > body_start and cmd[body_end - 1 : body_end] == "\r":
+                        body_end -= 1
+                    next_pos = n if nxt_nl == -1 else nxt_nl + 1
+                    break
+                if nxt_nl == -1 or (cur - body_start) > 200_000:
+                    break
+                cur = nxt_nl + 1
+            if body_end != -1:
+                out.append((m.start(), body_start, body_end, quoted, m.group("trailer") or "", cmd[body_start:body_end]))
+                pos = next_pos
+                in_q = ""
+                continue
             pos = body_start
+            in_q = ""
+            continue
+        pos += 1
     return out
 
 
 def _heredoc_sink_kind(cmd: str, start: int, trailer: str) -> tuple[str, str]:
-    """Classify the final consumer of a heredoc across ALL pipeline stages on its header line.
-    Returns (kind, sink_cmd) where kind in {'shell', 'interpreter', 'writer'}."""
-    # Inspect all downstream pipeline stages first: `cat <<'EOF' | cat | bash` ends in shell!
-    if "|" in trailer:
-        after = trailer.split("|", 1)[1]
+    """Classify the final consumer of a heredoc across pipeline stages belonging to the SAME
+    statement (stopping at unquoted `;`, `&&`, `||`, or newline)."""
+    cur_trailer = _cut_at_unquoted_stmt_sep(trailer)
+    if "|" in cur_trailer:
+        after = cur_trailer.split("|", 1)[1]
         stages = _split_pipeline(after)
         found_interp = ""
         for st in stages:
@@ -3913,7 +4144,7 @@ def evaluate_command(cmd: str | Sequence[str], audit_script: str | None = None) 
         return None
     if isinstance(cmd, str) and not cmd.strip():
         return None
-    if _is_standalone_audit_invocation(cmd):
+    if _is_standalone_audit_invocation(cmd, audit_script=audit_script):
         return None
 
     audit_path = audit_script or _default_audit_script()

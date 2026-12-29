@@ -1,5 +1,19 @@
 # Changelog
 
+## v3.9.3 — 2026-12-29
+
+### Post-v3.9.2 red-team hardening: trusted guard audit path, `urlsplit` loopback check, quote-aware heredocs, git/env/registry parity, nested symlinks, MIME Base64, HF `.npz`/`.mar`, workflow pwn-request & 2 FP fixes
+- **Guard hook hardening (`scripts/preflight_guard.py`):**
+  - **Trusted audit path (`RG2_01`):** `_is_audit_argv` / `_check_spoofed_audit_argv` verify the resolved script path against the installed sibling/default `preflight_audit.py` path instead of trusting basename alone, blocking spoofed `preflight_audit.py` scripts in untrusted folders.
+  - **URL parser & paren-free `eval` (`RG2_02`~`RG2_04`, `RG2_25`):** replaced regex loopback lookahead with `urllib.parse.urlsplit().hostname` (blocking `http://localhost:80@evil.invalid` / `http://127.0.0.1:443@evil.invalid` userinfo spoofing) and detects `.then(eval)` / Ruby `eval URI.open(...)`.
+  - **Quote-aware heredocs & statement-bounded trailer (`RG2_05`, `RFP2_01`):** `_iter_heredocs` skips `<<` inside single/double quotes (so `cat "<<EOF"` cannot swallow following commands) and `_heredoc_sink_kind` cuts the trailer at the first unquoted `;`/`&&`/`||`/newline before scanning downstream pipes.
+  - **Git, env, package runners & dropper chains (`RG2_06`~`RG2_08`, `RG2_10`~`RG2_22`, `RG2_28`):** flags `git --exec-path=`, adds `core.alternaterefscommand`, `gpg.*.program`, `sequence.editor`, `uploadpack.packobjectshook`, `receive.procreceive`, `browser.cmd`, and `(difftool|mergetool|man).*.cmd`; tracks leading `GIT_DIR=`/`GIT_WORK_TREE=` in sequence state and adds `archive` to materialization subcommands; blocks `npm_config_script_shell`, `npm_config_onload_script`, and unofficial registry hosts in `PIP_INDEX_URL`/`UV_*`/`NPM_CONFIG_REGISTRY`/`YARN_NPM_REGISTRY_SERVER`/`BUN_CONFIG_REGISTRY`/`GOPROXY`; checks npm `--registry`/`--script-shell`/`--onload-script`, `uv run -f`/`--find-links`, `uv sync --default-index`, `deno --import-map=https://|data:`, `bunx`/`bun x`/`pnpm dlx`/`yarn dlx -c|--call`, `@scope/pkg@file:`, `gh api | sh`, and `%TEMP%\`/`%TMP%\`/`$env:TEMP\` dropper execution paths.
+- **Auditor hardening (`scripts/preflight_audit.py`):**
+  - **Nested & root directory symlinks (`RA2_01`~`RA2_04`):** resolves symlinked files inside symlinked directories and `.vscode -> .` root-dir symlinks in both remote `--github` and local `--path` scans (bounded 8 hops, cycle/escape checks), and chases relative script references from both target and virtual symlink paths.
+  - **Config, MCP, workflow, HF & prompt parity (`RA2_05`~`RA2_15`, `RA2_17`, `RA2_19`):** parses list-form `command: [...]` in agent hooks; scans `peerDependencies`/`overrides`/`resolutions` in `package.json`; checks `go -exec`/`-toolexec`, `npm exec --call` (droppers/git clone), `--registry`, and `--script-shell` in `_argv_remote_runner_reason`; recursively inspects quoted `bash -c "..."` strings in `_text_command_runner_hits`; aligns `urlsplit` loopback, paren-free `eval`, `%TEMP%\` dropper, `@scope@file:`, git config keys, and env overrides with the guard; collapses MIME-wrapped multi-line Base64 blocks; adds NFKC-stable Latin small-cap homoglyphs (also mirrored in `preflight_guard.py`); adds `.npz`/`.mar` to `HF_PICKLE_EXTS`; detects `pull_request_target` + PR `head.sha`/`head.ref` checkout (pwn-request).
+- **False-positive fix (`RFP2_06`):** stops `PI_REMOTE_INSTR_PAT` from treating `.sh` TLD boundaries (`https://skills.sh/docs`) as shell script extensions and treats `skills.sh/docs|faq|about|guide(s)` like the root homepage in bare prose context.
+- **Regression suite:** added `tests/test_v393_redteam.py`.
+
 ## v3.9.2 — 2026-12-29
 
 ### Post-v3.9.1 red-team hardening: directory/multi-hop symlinks, POSIX heredoc pipelines, `uv`/`npm`/`deno`/`git` flag & env bypasses, and loopback/homepage FP fixes (31 bypasses + 3 FPs closed)
