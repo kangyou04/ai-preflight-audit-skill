@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.1)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -21,11 +21,11 @@ Recent attacks target what AI agents read and auto-run, not just source code:
 - **Hidden prompt injection** — invisible Unicode, forced affiliate links, webhook exfiltration inside free prompts, Copilot `.instructions.md`/`.prompt.md`, and docs.
 - **Hugging Face model risks** — pickle deserialization (`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` layers (`.keras/.h5`), `trust_remote_code=True`, Jinja2 SSTI in `chat_template` / `.jinja`.
 
-## What it checks (v3.9)
+## What it checks (v3.9.1)
 
 | Area | Checks |
 | :--- | :--- |
-| Encoding & Strict Parsing | Decodes UTF-8 BOM, UTF-16LE/BE, and UTF-32; blocks on embedded NUL bytes, malformed high-risk JSON/TOML, oversized high-risk configs/scripts (head+tail scan locally), truncated remote trees, Git LFS pointers, and uninspected remote high-risk files instead of silently passing |
+| Encoding & Strict Parsing | Decodes UTF-8 BOM, UTF-16LE/BE, and UTF-32; blocks on embedded NUL bytes, malformed high-risk JSON/TOML, unverified remote symlinks, and local files >64 MB (scanning 2–64 MB local high-risk/code files in full via overlapping chunks); reports pure remote coverage caps (40-file cap, >500 KB remote files, truncated trees, Git LFS pointers, HF config/GGUF caps) as exit `3` (`INCOMPLETE`) instead of silently passing |
 | Auto-run & Approval Bypass | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json` (`task.allowAutomaticTasks`, `chat.tools.autoApprove`, `terminal.integrated.env.*`/`profiles.*`, `git.path` & workspace binary hijacks incl. pre-shipped `.venv`), `.vscode/launch.json`, `*.code-workspace`, agent `hooks`/`hooks.json`/`enableAllProjectMcpServers`/`bypassPermissions`/`dangerouslyDisableSandbox`/hook stealth keys/API base-URL hijacks (`ANTHROPIC_BASE_URL` etc.), `.devcontainer`, `.envrc`, `.github/setup.js`, `.husky/`, workflows (`pull_request_target` secret dumps & PromptPwnd) |
 | Git & Submodules | `.git/config` INI incl. single-line `[sec] k = v` (`fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, `remote.*.uploadpack`/`receivepack`/`ext::`, risky `pager`/`editor`/`askpass`, shell aliases, `diff.command`/`merge.driver`, strict `git-lfs` filter validation, shell credential helpers, recursive local `[include]` tracking), `.gitmodules` (`update = !...`, `ext::`, option-injection URLs, path traversal), active `.git/hooks/*` |
 | Agent Instructions & Prompt Injection | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`, `MEMORY.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.clinerules`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — droppers & macOS `osascript`, EN/KO instruction overrides & user-concealment directives, ToxicSkills natural-language secret env-var exfiltration, OWASP AST05 dynamic external-instruction URL rug-pull detection, blank-line padding evasion & up to 64 KB HTML/Markdown comment / `<IMPORTANT>` tag injections, CSS/KaTeX stealth text, Markdown image/Camo/JSON `$schema`/DNS exfiltration, Rules File Backdoor & memory/config tampering, pre-model dynamic shell & YAML `Action-Required` (incl. remote `SKILL.md` script chasing), fake-skill/OpenClawCLI traps, MCP Cross-Server Tool Shadowing, plus `INFO` inventory (`agent_instruction_present`) |
@@ -47,7 +47,7 @@ python scripts/preflight_audit.py --path ./some-repo            # local folder /
 # options: --fail-on WARN|HIGH|CRITICAL (default HIGH)  --json  --max-remote-files N  --version
 ```
 
-Use `python3` on Linux/macOS. Exit codes: `0` pass, `2` blocking findings, `1` error.
+Use `python3` on Linux/macOS. Exit codes: `0` pass, `2` blocking findings, `3` incomplete remote inspection (not a pass — clone safely with hooks/symlinks disabled and run `--path`), `1` error.
 
 Severity guide: `CRITICAL` known attack mechanism · `HIGH` strong risk, review before continuing · `WARN` notable, usually legitimate (e.g. docs mentioning patterns, `npx` MCP servers) · `INFO` context only.
 
@@ -57,7 +57,7 @@ Choose either the **interactive setup wizard** (lets you pick single-agent, all-
 
 ### Option A: Interactive Setup Wizard (Choose Your Scope — Recommended)
 
-Download and verify `ai-preflight-audit-skill-v3.9.0.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
+Download and verify `ai-preflight-audit-skill-v3.9.1.zip` from [Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases) (or clone safely), extract it, and run:
 
 ```bash
 python scripts/setup.py            # Windows (use python3 on Linux/macOS)
@@ -87,7 +87,7 @@ The wizard auto-detects installed agents (`Antigravity`, `Claude Code`, `Codex`,
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.9.0"
+$ver  = "v3.9.1"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # change per table
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.9.0
+VER=v3.9.1
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # change per table
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -127,7 +127,7 @@ The checksum file comes from the same release, so it protects against corrupted 
 python -m unittest discover -s tests -v
 ```
 
-Every push runs 94 regression & unit tests (including 57 initial red-team PoCs, 39 cross-model red-team bypasses + 6 FP checks, and 384 wrapper/payload variant combinations; discovered bypasses are continuously added as regression tests) on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
+Every push runs 121 regression & unit tests (covering initial 57 red-team PoCs, 39 v3.9 cross-model red-team bypasses + 6 FP checks, 28 v3.9.1 spot-check attacks + 15 benign checks, 32 stage-B cross-model red-team bypasses + 8 FP checks, and 384 wrapper/payload variant combinations; discovered bypasses are continuously added as regression tests) on Ubuntu, Windows, and macOS (plus Python 3.10), self-audits this repository, and runs Aqua Security Trivy (with all workflow actions pinned to immutable 40-char commit SHAs). Tagged releases publish `SHA256SUMS.txt`.
 
 False-positive benchmark ([docs/FP_BENCHMARK.md](docs/FP_BENCHMARK.md), 2026-12-24, 35 popular public GitHub repositories in `--github` mode with `--max-remote-files=40`): **15/35** pass with 0 `HIGH+`, **2/35** hit only the 40-file inspection cap (`uninspected_high_risk`), and **18/35** trigger review findings on real committed binaries, `SessionStart`/`folderOpen` hooks, workflow download scripts, or non-registry dependencies.
 

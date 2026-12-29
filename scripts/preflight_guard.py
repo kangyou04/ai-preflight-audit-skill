@@ -25,6 +25,7 @@ import ast
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -32,7 +33,7 @@ import unicodedata
 from pathlib import Path
 from typing import Sequence
 
-__version__ = "3.9.0"
+__version__ = "3.9.1"
 
 MAX_UNWRAP_DEPTH = 10
 MAX_TRANSPARENT_UNWRAPS = 24
@@ -406,6 +407,18 @@ PIP_VALUE_FLAGS = frozenset({
     "--constraint",
     "-t",
     "--target",
+    "-d",
+    "--dest",
+    "--destination-directory",
+    "-w",
+    "--wheel-dir",
+    "--build-dir",
+    "--no-binary",
+    "--only-binary",
+    "--build-option",
+    "--global-option",
+    "--config-settings",
+    "-C",
     "--cache-dir",
     "--python",
     "-p",
@@ -426,6 +439,90 @@ PIP_VALUE_FLAGS = frozenset({
     "--group",
     "--optional",
 })
+DENO_VALUE_FLAGS = frozenset({
+    # Only flags that ALWAYS consume the next token. Optional-value flags (`--inspect[=HOST]`,
+    # `--lock[=FILE]`, `--env-file[=FILE]`, `--v8-flags[=...]`) must NOT be listed or they swallow the URL.
+    "-c",
+    "--config",
+    "--import-map",
+    "--cert",
+    "--ext",
+    "--location",
+    "--seed",
+    "-n",
+    "--name",
+    "--root",
+    "--log-level",
+    "-L",
+})
+UV_RUN_VALUE_FLAGS = frozenset({
+    "--with", "--with-editable", "--with-requirements", "--python", "-p", "--directory", "--project",
+    "--package", "--env-file", "--index", "--default-index", "-i", "--index-url", "--extra-index-url",
+    "-f", "--find-links", "--extra", "--group", "--only-group", "--no-group", "--cache-dir", "--config-file",
+    "--from", "-w", "--color", "--exclude-newer", "--prerelease", "--resolution", "--index-strategy",
+    "--keyring-provider", "--link-mode", "--refresh-package", "--reinstall-package", "--upgrade-package", "-P",
+})
+CARGO_GLOBAL_VALUE_FLAGS = frozenset({"--color", "--config", "-C", "--manifest-path", "--target-dir", "-Z", "--explain"})
+GO_VALUE_FLAGS = frozenset({
+    "-C",
+    "-o",
+    "-p",
+    "-asmflags",
+    "-buildmode",
+    "-buildvcs",
+    "-compiler",
+    "-gccgoflags",
+    "-gcflags",
+    "-installsuffix",
+    "-ldflags",
+    "-mod",
+    "-modfile",
+    "-overlay",
+    "-pgo",
+    "-pkgdir",
+    "-tags",
+    "-toolexec",
+    "-exec",
+})
+GIT_SUBMODULE_ADD_VALUE_FLAGS = frozenset({
+    "-b",
+    "--branch",
+    "--name",
+    "--reference",
+    "--depth",
+})
+REMOTE_GIT_URL_RE = re.compile(
+    r"^(?:(?:https?|ssh|git|ftps?|file)://|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+|ext::)",
+    re.I,
+)
+REMOTE_GO_MODULE_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}/[^\s@]+@[^\s@]+$",
+)
+_CONFUSABLES_MAP: dict[int, str] = {
+    # Cyrillic lowercase homoglyphs
+    0x0430: "a", 0x0441: "c", 0x0435: "e", 0x0456: "i", 0x0458: "j",
+    0x043E: "o", 0x0440: "p", 0x0455: "s", 0x0445: "x", 0x0443: "y",
+    0x04BB: "h", 0x04CF: "l", 0x0501: "d", 0x051B: "q", 0x051D: "w",
+    0x0475: "v",
+    # Cyrillic uppercase homoglyphs
+    0x0410: "A", 0x0412: "B", 0x0421: "C", 0x0415: "E", 0x041D: "H",
+    0x0406: "I", 0x0408: "J", 0x041A: "K", 0x041C: "M", 0x041E: "O",
+    0x0420: "P", 0x0405: "S", 0x0422: "T", 0x0425: "X", 0x04AE: "Y",
+    0x04C0: "I",
+    # Greek lowercase homoglyphs
+    0x03B1: "a", 0x03B5: "e", 0x03B9: "i", 0x03BA: "k", 0x03BD: "v",
+    0x03BF: "o", 0x03C1: "p", 0x03C2: "c", 0x03C4: "t", 0x03C5: "u",
+    0x03C7: "x", 0x03F2: "c", 0x03F3: "j",
+    # Greek uppercase homoglyphs
+    0x0391: "A", 0x0392: "B", 0x0395: "E", 0x0396: "Z", 0x0397: "H",
+    0x0399: "I", 0x039A: "K", 0x039C: "M", 0x039D: "N", 0x039F: "O",
+    0x03A1: "P", 0x03A4: "T", 0x03A5: "Y", 0x03A7: "X",
+    # NFKC-stable Latin/IPA/Armenian/Cyrillic look-alikes (kept identical to preflight_audit.py)
+    0x0131: "i", 0x0237: "j", 0x0251: "a", 0x0261: "g", 0x0269: "i", 0x026A: "i", 0x028F: "y",
+    0x0578: "n", 0x057D: "u", 0x0585: "o", 0x0570: "h", 0x0581: "g", 0x0584: "p", 0x0566: "q",
+    0x043A: "k", 0x13A0: "D", 0x13A1: "R", 0x13A2: "T", 0x13AA: "A", 0x13AB: "J", 0x13AC: "E",
+}
+_CONFUSABLES_TABLE = str.maketrans(_CONFUSABLES_MAP)
 
 PY_REMOTE_SPEC_RE = re.compile(
     r"(?:^(?:git|hg|svn|bzr)\+|"
@@ -506,7 +603,7 @@ def _strip_invisible_chars(txt: str) -> str:
 def _normalize_for_matching(txt: str) -> str:
     if not txt or txt.isascii():
         return txt
-    return unicodedata.normalize("NFKC", _strip_invisible_chars(txt))
+    return unicodedata.normalize("NFKC", _strip_invisible_chars(txt)).translate(_CONFUSABLES_TABLE)
 
 
 def _normalize_ps_backticks(txt: str) -> str:
@@ -1110,7 +1207,7 @@ def _is_dangerous_git_config_key(key: str, val: str = "") -> bool:
         return True
     if key == "diff.command" or (key.startswith("merge.") and key.endswith(".driver")):
         return True
-    if key.startswith("alias.") and val.strip().startswith("!"):
+    if key.startswith("alias.") and (val.strip().startswith("!") or val.strip() == "<env>"):
         return True
     if key == "core.fsmonitor" and val.strip().lower() not in ("", "false", "true", "0", "1"):
         return True
@@ -1135,6 +1232,180 @@ def _short_flag_bundle_has_u(tok: str) -> bool:
         if ch in ("c", "o", "b", "j"):
             return False
     return False
+
+
+def _looks_like_remote_git_url(tok: str) -> bool:
+    s = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
+    if not s or s.startswith("-"):
+        return False
+    return bool(REMOTE_GIT_URL_RE.match(s) or "ext::" in s.lower())
+
+
+MAX_GIT_ALIAS_DEPTH = 32
+
+
+def _parse_git_invocation_ex(argv: Sequence[str]) -> dict[str, object] | None:
+    """Parse git global options, resolve inline `-c alias.<name>=...` chains (re-parsing global options
+    that appear inside alias values, as real git does), and return a dict with keys
+    last_config, dangerous_keys, subcmd, raw_subcmd, sub_args, dirs (`-C` values in order)."""
+    if not argv or _cmd_basename(argv[0]) != "git":
+        return None
+    last_config: dict[str, str] = {}
+    dangerous_keys: list[str] = []
+    dirs: list[str] = []
+
+    def _record_cfg(kv: str, *, from_env: bool = False) -> None:
+        k, v = _parse_git_config_kv(kv, from_env=from_env)
+        if not k:
+            return
+        last_config[k] = v
+        if _is_dangerous_git_config_key(k, v):
+            dangerous_keys.append(k)
+
+    def _parse_globals(toks: Sequence[str]) -> tuple[str, list[str]]:
+        i = 0
+        n = len(toks)
+        while i < n:
+            tok = toks[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok == "-c":
+                if i + 1 < n:
+                    _record_cfg(toks[i + 1])
+                    i += 2
+                    continue
+                return "", []
+            if tok.startswith("-c") and len(tok) > 2:
+                _record_cfg(tok[2:])
+                i += 1
+                continue
+            if tok == "--config-env":
+                if i + 1 < n:
+                    _record_cfg(toks[i + 1], from_env=True)
+                    i += 2
+                    continue
+                return "", []
+            if tok.startswith("--config-env="):
+                _record_cfg(tok.split("=", 1)[1], from_env=True)
+                i += 1
+                continue
+            if tok == "-C":
+                if i + 1 < n:
+                    dirs.append(toks[i + 1])
+                i += 2
+                continue
+            if tok.startswith("-C") and len(tok) > 2:
+                dirs.append(tok[2:])
+                i += 1
+                continue
+            if tok in GIT_GLOBAL_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            return tok, list(toks[i + 1 :])
+        return "", list(toks[i:])
+
+    raw_subcmd, sub_args = _parse_globals(list(argv[1:]))
+    subcmd = _normalize_ps_backticks(raw_subcmd).lower()
+
+    # Resolve inline non-shell git aliases (`-c alias.cl=clone cl URL`, alias chains, and alias values
+    # that begin with global options such as `-c k=v clone`). Overflow fails closed.
+    seen_aliases: set[str] = set()
+    depth = 0
+    while subcmd and f"alias.{subcmd}" in last_config:
+        if subcmd in seen_aliases:
+            break
+        alias_val = last_config[f"alias.{subcmd}"].strip()
+        if not alias_val or alias_val.startswith("!") or alias_val == "<env>":
+            break
+        depth += 1
+        if depth > MAX_GIT_ALIAS_DEPTH:
+            dangerous_keys.append("alias-chain-overflow")
+            break
+        seen_aliases.add(subcmd)
+        tok_cands = _tokenize_candidates(alias_val)
+        if not tok_cands or not tok_cands[0]:
+            break
+        new_raw, new_args = _parse_globals(tok_cands[0])
+        raw_subcmd = new_raw
+        subcmd = _normalize_ps_backticks(new_raw).lower()
+        sub_args = [*new_args, *sub_args]
+
+    return {
+        "last_config": last_config,
+        "dangerous_keys": dangerous_keys,
+        "subcmd": subcmd,
+        "raw_subcmd": raw_subcmd,
+        "sub_args": sub_args,
+        "dirs": dirs,
+    }
+
+
+def _parse_git_invocation(argv: Sequence[str]) -> tuple[dict[str, str], list[str], str, list[str]] | None:
+    """Backward-compatible wrapper returning (last_config, dangerous_keys, subcmd, sub_args)."""
+    info = _parse_git_invocation_ex(argv)
+    if info is None:
+        return None
+    return (
+        info["last_config"],  # type: ignore[return-value]
+        info["dangerous_keys"],  # type: ignore[return-value]
+        info["subcmd"],  # type: ignore[return-value]
+        info["sub_args"],  # type: ignore[return-value]
+    )
+
+
+def _git_safe_flags_ok(last_config: dict[str, str], dangerous_keys: Sequence[str]) -> bool:
+    """Return True when the effective git config disables hooks and fsmonitor with no dangerous keys."""
+    if dangerous_keys:
+        return False
+    return (
+        last_config.get("core.hookspath", "").lower() in {"/dev/null", "nul"}
+        and last_config.get("core.fsmonitor", "").lower() == "false"
+    )
+
+
+GIT_CONFIG_READ_FLAGS = frozenset({
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--unset", "--unset-all",
+    "-l", "--list", "-e", "--edit", "--remove-section", "--rename-section", "--show-origin",
+    "--show-scope", "--get-color", "--get-colorbool",
+})
+GIT_CONFIG_VALUE_FLAGS = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"})
+GIT_CONFIG_SUBCMDS_READ = frozenset({"get", "list", "unset", "rename-section", "remove-section", "edit"})
+# Persisting these via `git config` is common, benign user customization
+GIT_CONFIG_PERSIST_ALLOWED_KEYS = frozenset({"core.editor", "core.pager"})
+
+
+def _parse_git_config_write(sub_args: Sequence[str]) -> tuple[str, str] | None:
+    """Return (key, value) when `git config [...] <key> <value>` (or `git config set <key> <value>`) writes a value."""
+    pos: list[str] = []
+    i = 0
+    n = len(sub_args)
+    while i < n:
+        tok = sub_args[i]
+        low = tok.lower()
+        if tok == "--":
+            pos.extend(sub_args[i + 1 :])
+            break
+        if low in GIT_CONFIG_READ_FLAGS or low.split("=", 1)[0] in GIT_CONFIG_READ_FLAGS:
+            return None
+        if low in GIT_CONFIG_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        pos.append(tok)
+        i += 1
+    if pos and pos[0].lower() in GIT_CONFIG_SUBCMDS_READ:
+        return None
+    if pos and pos[0].lower() == "set":
+        pos = pos[1:]
+    if len(pos) < 2:
+        return None
+    return _strip_outer_quotes(pos[0]).strip().lower(), _strip_outer_quotes(pos[1]).strip()
 
 
 def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
@@ -1177,11 +1448,40 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
             )
         return None
 
-    if cmd != "git":
+    info = _parse_git_invocation_ex(argv)
+    if info is None:
         return None
+    last_config: dict[str, str] = info["last_config"]  # type: ignore[assignment]
+    dangerous_keys: list[str] = info["dangerous_keys"]  # type: ignore[assignment]
+    subcmd: str = info["subcmd"]  # type: ignore[assignment]
+    sub_args: list[str] = info["sub_args"]  # type: ignore[assignment]
+    raw_subcmd: str = info["raw_subcmd"]  # type: ignore[assignment]
 
-    last_config: dict[str, str] = {}
-    dangerous_keys: list[str] = []
+    # Runtime-resolved git subcommand (`git $v URL`) cannot be verified statically
+    if raw_subcmd and _is_dynamic_command_token(raw_subcmd) and any(
+        _looks_like_remote_git_url(t) or _strip_outer_quotes(t).lower().endswith(".git") for t in sub_args
+    ):
+        return (
+            "Blocked by preflight_guard: git subcommand resolved at runtime (variable/expression) with a remote "
+            f'repository argument may hide `git clone`. Audit the repo read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+        )
+
+    # Persistent `git config` writes that turn into clone/RCE primitives later
+    if subcmd == "config":
+        kv = _parse_git_config_write(sub_args)
+        if kv:
+            key, val = kv
+            if key.startswith("alias."):
+                alias_toks = _tokenize_candidates(val)
+                alias_info = _parse_git_invocation_ex(["git", *(alias_toks[0] if alias_toks else [])])
+                alias_sub = alias_info["subcmd"] if alias_info else ""
+                if val.startswith("!") or alias_sub in {"clone", "submodule"}:
+                    return (
+                        f"Blocked by preflight_guard: persisting git alias '{key}' to a shell command or clone/submodule "
+                        "lets later commands bypass clone safety checks."
+                    )
+            elif key not in GIT_CONFIG_PERSIST_ALLOWED_KEYS and _is_dangerous_git_config_key(key, val):
+                return f"Blocked by preflight_guard: persisting unsafe git config key '{key}' can execute arbitrary commands."
 
     def _record_cfg(kv: str, *, from_env: bool = False) -> None:
         k, v = _parse_git_config_kv(kv, from_env=from_env)
@@ -1190,45 +1490,6 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
         last_config[k] = v
         if _is_dangerous_git_config_key(k, v):
             dangerous_keys.append(k)
-
-    # 1) Parse global git options before subcommand
-    i = 1
-    n = len(argv)
-    subcmd = ""
-    while i < n:
-        tok = argv[i]
-        if tok == "--":
-            i += 1
-            break
-        if tok == "-c":
-            if i + 1 < n:
-                _record_cfg(argv[i + 1])
-                i += 2
-                continue
-            break
-        if tok.startswith("-c") and len(tok) > 2:
-            _record_cfg(tok[2:])
-            i += 1
-            continue
-        if tok == "--config-env":
-            if i + 1 < n:
-                _record_cfg(argv[i + 1], from_env=True)
-                i += 2
-                continue
-            break
-        if tok.startswith("--config-env="):
-            _record_cfg(tok.split("=", 1)[1], from_env=True)
-            i += 1
-            continue
-        if tok in GIT_GLOBAL_VALUE_FLAGS:
-            i += 2
-            continue
-        if tok.startswith("-"):
-            i += 1
-            continue
-        subcmd = _normalize_ps_backticks(tok).lower()
-        i += 1
-        break
 
     # Dangerous global -c / --config-env overrides execute code on ANY git subcommand
     if dangerous_keys:
@@ -1245,9 +1506,11 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
         return None
 
     # 2) Parse remote subcommand options (last-wins for -c / --config)
+    i = 0
+    n = len(sub_args)
     after_double_dash = False
     while i < n:
-        tok = argv[i]
+        tok = sub_args[i]
         low = tok.lower()
 
         if "ext::" in low:
@@ -1277,7 +1540,7 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
 
             if tok == "-c" or low == "--config":
                 if i + 1 < n:
-                    _record_cfg(argv[i + 1])
+                    _record_cfg(sub_args[i + 1])
                     i += 2
                     continue
                 break
@@ -1291,7 +1554,7 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
                 continue
             if low == "--config-env":
                 if i + 1 < n:
-                    _record_cfg(argv[i + 1], from_env=True)
+                    _record_cfg(sub_args[i + 1], from_env=True)
                     i += 2
                     continue
                 break
@@ -1309,6 +1572,33 @@ def _check_git_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str 
             f"Blocked by preflight_guard: unsafe git config override ({', '.join(sorted(set(dangerous_keys)))}) "
             f"passed to git {subcmd}."
         )
+
+    if subcmd == "submodule":
+        sub2_idx = _first_positional_index(sub_args, 0, frozenset())
+        if sub2_idx is not None and _normalize_ps_backticks(sub_args[sub2_idx]).lower() == "add":
+            j = sub2_idx + 1
+            after_dd = False
+            while j < len(sub_args):
+                t = sub_args[j]
+                if not after_dd:
+                    if t == "--":
+                        after_dd = True
+                        j += 1
+                        continue
+                    if t in GIT_SUBMODULE_ADD_VALUE_FLAGS or t.lower() in GIT_SUBMODULE_ADD_VALUE_FLAGS:
+                        j += 2
+                        continue
+                    if t.startswith("-"):
+                        j += 1
+                        continue
+                if _looks_like_remote_git_url(t):
+                    return (
+                        "Blocked by preflight_guard: `git submodule add` clones a remote repository and cannot "
+                        "guarantee hook-disabling safety flags. "
+                        f'Audit the repo read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                    )
+                j += 1
+        return None
 
     if subcmd != "clone":
         return None
@@ -1349,6 +1639,19 @@ def _extract_pkg_runner_invocation(argv: Sequence[str]) -> tuple[list[str], str,
 
     if cmd in {"npx", "pnpx", "bunx"}:
         start_idx = 1
+    elif cmd == "bun":
+        i = 1
+        while i < len(argv):
+            tok = argv[i]
+            if tok in NPM_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if _normalize_ps_backticks(tok).lower() == "x":
+                start_idx = i + 1
+            break
     elif cmd in {"yarn", "pnpm"}:
         i = 1
         while i < len(argv):
@@ -1476,14 +1779,14 @@ def _python_specs_have_remote(args: Sequence[str], *, check_from_flags: bool = F
                 if PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(tail)):
                     return True
             break
-        if check_from_flags and low in ("--from", "--spec"):
-            if i + 1 < n and PY_REMOTE_SPEC_RE.search(_strip_outer_quotes(args[i + 1])):
+        if check_from_flags and low in ("--from", "--spec", "--with", "--with-editable", "--with-requirements"):
+            if i + 1 < n and _is_remote_py_req_value(args[i + 1]):
                 return True
             i += 2
             continue
-        if check_from_flags and (low.startswith("--from=") or low.startswith("--spec=")):
+        if check_from_flags and low.split("=", 1)[0] in ("--from", "--spec", "--with", "--with-editable", "--with-requirements") and "=" in low:
             val = _strip_outer_quotes(tok.split("=", 1)[1])
-            if PY_REMOTE_SPEC_RE.search(val):
+            if _is_remote_py_req_value(val):
                 return True
             i += 1
             continue
@@ -1541,7 +1844,7 @@ def _check_python_installer_argv(argv: Sequence[str], audit_script: str, py_cmd:
 
     if PIP_BIN_RE.match(cmd):
         pos_idx = _first_positional_index(argv, 1, PIP_VALUE_FLAGS)
-        if pos_idx is not None and _normalize_ps_backticks(argv[pos_idx]).lower() == "install":
+        if pos_idx is not None and _normalize_ps_backticks(argv[pos_idx]).lower() in {"install", "download", "wheel"}:
             if _python_specs_have_remote(argv[pos_idx + 1 :]):
                 return blocked_msg
         return None
@@ -1571,6 +1874,10 @@ def _check_python_installer_argv(argv: Sequence[str], audit_script: str, py_cmd:
         if pos_idx is None:
             return None
         sub = _normalize_ps_backticks(argv[pos_idx]).lower()
+        if sub == "run":
+            if _uv_run_is_remote(argv[pos_idx + 1 :]):
+                return blocked_msg
+            return None
         if sub == "add":
             if _python_specs_have_remote(argv[pos_idx + 1 :]):
                 return blocked_msg
@@ -1578,11 +1885,38 @@ def _check_python_installer_argv(argv: Sequence[str], audit_script: str, py_cmd:
             sub2_idx = _first_positional_index(argv, pos_idx + 1, PIP_VALUE_FLAGS)
             if sub2_idx is not None:
                 sub2 = _normalize_ps_backticks(argv[sub2_idx]).lower()
-                if sub2 in {"install", "run"} and _python_specs_have_remote(argv[sub2_idx + 1 :], check_from_flags=True):
+                if sub2 in {"install", "download", "wheel", "run"} and _python_specs_have_remote(argv[sub2_idx + 1 :], check_from_flags=True):
                     return blocked_msg
         return None
 
     return None
+
+
+def _uv_run_is_remote(args: Sequence[str]) -> bool:
+    """`uv run` executes a remote script when its entrypoint is an http(s) URL, or installs remote
+    VCS/archive packages via --with/--with-editable/--with-requirements."""
+    i = 0
+    n = len(args)
+    while i < n:
+        tok = args[i]
+        low = tok.lower()
+        if tok == "--":
+            return i + 1 < n and bool(re.match(r"^https?://", _strip_outer_quotes(args[i + 1]), re.I))
+        opt = low.split("=", 1)[0]
+        if opt in ("--with", "--with-editable", "--with-requirements"):
+            val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < n else "")
+            if any(_is_remote_py_req_value(v) for v in _split_unquoted_commas(_strip_outer_quotes(val)) or [val]):
+                return True
+            i += 1 if "=" in tok else 2
+            continue
+        if low in UV_RUN_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return bool(re.match(r"^https?://", _normalize_ps_backticks(_strip_outer_quotes(tok)).strip(), re.I))
+    return False
 
 
 def _first_positional_index(argv: Sequence[str], start: int, value_flags: frozenset[str]) -> int | None:
@@ -1599,6 +1933,255 @@ def _first_positional_index(argv: Sequence[str], start: int, value_flags: frozen
             i += 1
             continue
         return i
+    return None
+
+
+def _is_remote_go_module_spec(tok: str) -> bool:
+    s = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
+    if not s or s.startswith(("./", "../", "/", "\\", ".")) or s.lower().endswith(".go"):
+        return False
+    return bool(REMOTE_GO_MODULE_RE.match(s))
+
+
+def _inline_eval_code(argv: Sequence[str]) -> str:
+    """Return inline source passed via `node -e`, `bun -e`, `deno eval`, `ruby -e`, `perl -e`, `python -c`."""
+    if not argv:
+        return ""
+    cmd = _cmd_basename(argv[0])
+    n = len(argv)
+    if PYTHON_BIN_RE.match(cmd):
+        for i in range(1, n):
+            tok = argv[i]
+            if tok == "-c" and i + 1 < n:
+                return argv[i + 1]
+            if tok.startswith("-c") and len(tok) > 2:
+                return tok[2:]
+            if not tok.startswith("-"):
+                break
+        return ""
+    if cmd == "deno":
+        sub_idx = _first_positional_index(argv, 1, DENO_VALUE_FLAGS)
+        if sub_idx is not None and argv[sub_idx].lower() == "eval":
+            nxt = _first_positional_index(argv, sub_idx + 1, DENO_VALUE_FLAGS)
+            return argv[nxt] if nxt is not None else ""
+        return ""
+    flags = INLINE_CODE_EVAL_FLAGS.get(cmd)
+    if not flags:
+        return ""
+    for i in range(1, n):
+        tok = argv[i]
+        low = tok.lower()
+        if low in flags and i + 1 < n:
+            return argv[i + 1]
+        if low.startswith(("--eval=", "--print=")):
+            return tok.split("=", 1)[1]
+    return ""
+
+
+def _check_remote_runtime_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
+    """Block direct remote code execution via deno run|install, bun run, go run|install, and cargo install --git."""
+    if not argv:
+        return None
+    cmd = _cmd_basename(argv[0])
+
+    inline_code = _inline_eval_code(argv)
+    if inline_code and _code_has_remote_exec(inline_code):
+        return (
+            "Blocked by preflight_guard: inline interpreter code imports or fetches remote code and executes it. "
+            f'Audit the source read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+        )
+
+    if cmd == "deno":
+        sub_idx = _first_positional_index(argv, 1, DENO_VALUE_FLAGS)
+        if sub_idx is not None and _normalize_ps_backticks(argv[sub_idx]).lower() in {"run", "install", "i", "x"}:
+            i = sub_idx + 1
+            n = len(argv)
+            after_dd = False
+            while i < n:
+                tok = argv[i]
+                if not after_dd:
+                    if tok == "--":
+                        after_dd = True
+                        i += 1
+                        continue
+                    if tok in DENO_VALUE_FLAGS or tok.lower() in DENO_VALUE_FLAGS:
+                        i += 2
+                        continue
+                    if tok.startswith("-"):
+                        i += 1
+                        continue
+                clean = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
+                if re.match(r"^https?://", clean, re.I):
+                    return (
+                        "Blocked by preflight_guard: `deno run/install` with a remote URL executes un-audited external code. "
+                        f'Audit the source read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                    )
+                break
+        return None
+
+    if cmd == "bun":
+        sub_idx = _first_positional_index(argv, 1, NPM_VALUE_FLAGS)
+        if sub_idx is not None and _normalize_ps_backticks(argv[sub_idx]).lower() in {"run", "x"}:
+            i = sub_idx + 1
+            n = len(argv)
+            after_dd = False
+            while i < n:
+                tok = argv[i]
+                if not after_dd:
+                    if tok == "--":
+                        after_dd = True
+                        i += 1
+                        continue
+                    if tok in NPM_VALUE_FLAGS or tok.lower() in NPM_VALUE_FLAGS:
+                        i += 2
+                        continue
+                    if tok.startswith("-"):
+                        i += 1
+                        continue
+                clean = _normalize_ps_backticks(_strip_outer_quotes(tok)).strip()
+                if re.match(r"^https?://", clean, re.I):
+                    return (
+                        "Blocked by preflight_guard: `bun run` with a remote URL executes un-audited external code. "
+                        f'Audit the source read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                    )
+                break
+        return None
+
+    if cmd == "go":
+        sub_idx = _first_positional_index(argv, 1, frozenset({"-C"}))
+        if sub_idx is None:
+            return None
+        sub = _normalize_ps_backticks(argv[sub_idx]).lower()
+        if sub not in {"run", "install"}:
+            return None
+        i = sub_idx + 1
+        n = len(argv)
+        while i < n:
+            tok = argv[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in GO_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if _is_remote_go_module_spec(tok):
+                return (
+                    f"Blocked by preflight_guard: `go {sub}` with a remote module@version downloads and executes external code. "
+                    f'Audit the repo read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                )
+            if sub == "run":
+                break
+            i += 1
+        return None
+
+    if cmd == "cargo":
+        # Skip optional +toolchain specifier and global flags before subcommand
+        i = 1
+        n = len(argv)
+        sub = ""
+        while i < n:
+            tok = argv[i]
+            if tok.startswith("+") or tok.startswith("-"):
+                if tok in CARGO_GLOBAL_VALUE_FLAGS:
+                    i += 2
+                else:
+                    i += 1
+                continue
+            sub = _normalize_ps_backticks(tok).lower()
+            i += 1
+            break
+        if sub == "install":
+            while i < n:
+                tok = argv[i]
+                low = tok.lower()
+                if tok == "--":
+                    break
+                if low == "--git" or low.startswith("--git="):
+                    return (
+                        "Blocked by preflight_guard: `cargo install --git` clones and compiles an un-audited repo "
+                        f'(may execute build.rs). Audit first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+                    )
+                i += 1
+        return None
+
+    return None
+
+
+_DYNAMIC_VAR_CMD_RE = re.compile(
+    r"^(?:\$(?:[A-Za-z_][A-Za-z0-9_:]*|\{[^}]+\}|\([^)]*\))|"
+    r"%[A-Za-z_][A-Za-z0-9_]*%|"
+    r"![A-Za-z_][A-Za-z0-9_]*!|"
+    r"\$\([^)]*\))$",
+)
+
+
+def _is_dynamic_command_token(tok: str) -> bool:
+    """Return True if argv[0] is a runtime-resolved variable or expression (e.g. $c, %X%, ${X}, ('gi'+'t'))."""
+    raw = tok.strip()
+    if not raw:
+        return False
+    if _DYNAMIC_VAR_CMD_RE.match(raw):
+        return True
+    if raw.startswith("(") and raw.endswith(")") and len(raw) >= 3:
+        return True
+    if ("${" in raw or re.search(r"%[A-Za-z_][A-Za-z0-9_]*%", raw)) and not re.search(r"[/\\]", raw):
+        return True
+    if re.search(r"""['"]\s*\+\s*['"]""", raw):
+        return True
+    return False
+
+
+def _check_dynamic_command_argv(argv: Sequence[str], audit_script: str, py_cmd: str) -> str | None:
+    """Block runtime-resolved command names (variables/expressions) paired with clone-like arguments."""
+    if len(argv) < 2:
+        return None
+    head = argv[0].strip()
+    rest_start = 1
+    is_dyn = _is_dynamic_command_token(head)
+    if not is_dyn and head.startswith("("):
+        # Handle space-separated parenthesized expressions such as `& ('gi' + 't') clone URL`
+        for idx in range(1, min(len(argv), 12)):
+            if argv[idx].strip().endswith(")"):
+                is_dyn = True
+                rest_start = idx + 1
+                break
+    if not is_dyn or rest_start >= len(argv):
+        return None
+
+    rest = list(argv[rest_start:])
+    # Interpret the remaining tokens exactly as git would (global options, inline aliases, alias chains)
+    # so `clone` only counts in git-subcommand position (not as a flag value like `--mode clone`).
+    info = _parse_git_invocation_ex(["git", *rest])
+    if not info:
+        return None
+    subcmd = info["subcmd"]
+    sub_args: list[str] = info["sub_args"]  # type: ignore[assignment]
+    is_clone_like = subcmd == "clone" or (
+        subcmd == "submodule" and any(_normalize_ps_backticks(t).lower() == "add" for t in sub_args)
+    )
+    if info["dangerous_keys"] and any(_looks_like_remote_git_url(t) for t in rest):
+        is_clone_like = True
+    if not is_clone_like:
+        return None
+
+    def _remote_target(t: str) -> bool:
+        s = _strip_outer_quotes(t)
+        if _looks_like_remote_git_url(t) or s.lower().endswith(".git"):
+            return True
+        if re.search(r"\.(?:py|js|mjs|cjs|ts|sh|ps1|rb|pl|bat|cmd|exe|json|md|txt)$", s, re.I):
+            return False
+        return bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]+$", s))
+
+    has_remote_target = any(_remote_target(t) for t in sub_args)
+    if has_remote_target:
+        return (
+            "Blocked by preflight_guard: 실행 시점에 정해지는 명령 이름(dynamic command name)에 "
+            "clone류 인자가 결합되어 사전 감사 우회 위험이 있습니다. "
+            f'Audit the repo read-only first: {py_cmd} "{audit_script}" --github OWNER/REPO'
+        )
     return None
 
 
@@ -1904,6 +2487,9 @@ def _strip_transparent_prefix(argv: Sequence[str]) -> list[str] | None:
         i = 2 if n > 1 and argv[1] == "--" else 1
         return list(argv[i:]) if i < n else []
 
+    if cmd == "call" and n > 1:
+        return list(argv[1:])
+
     if cmd == "time":
         i = 1
         while i < n:
@@ -2035,6 +2621,37 @@ def _unwrap_wrapper_argv(argv: Sequence[str], raw_stage: str = "") -> list[str |
     if cmd == "xargs":
         inner = _extract_xargs_inner(argv)
         return [inner] if inner else []
+
+    # 2c') npx / pnpx / npm exec `-c <cmd>` / `--call <cmd>` run a shell command string
+    if cmd in {"npx", "pnpx", "npm"}:
+        is_exec = cmd != "npm"
+        call_vals: list[str | list[str]] = []
+        i = 1
+        while i < n:
+            tok = argv[i]
+            low = tok.lower()
+            if tok == "--":
+                break
+            if cmd == "npm" and not is_exec and not tok.startswith("-"):
+                if _normalize_ps_backticks(tok).lower() in {"exec", "x"}:
+                    is_exec = True
+                    i += 1
+                    continue
+                break
+            if is_exec and low in ("-c", "--call") and i + 1 < n:
+                call_vals.append(argv[i + 1])
+                i += 2
+                continue
+            if is_exec and low.startswith("--call="):
+                call_vals.append(tok.split("=", 1)[1])
+                i += 1
+                continue
+            if low in NPM_VALUE_FLAGS:
+                i += 2
+                continue
+            i += 1
+        if call_vals:
+            return call_vals
 
     # 2d) find -exec / -execdir / -ok / -okdir
     if cmd == "find":
@@ -2495,9 +3112,11 @@ def _evaluate_argv(
 
         for checker in (
             _check_git_argv,
+            _check_dynamic_command_argv,
             _check_pkg_runner_argv,
             _check_python_installer_argv,
             _check_npm_installer_argv,
+            _check_remote_runtime_argv,
         ):
             err = checker(cur, audit_path, py_cmd)
             if err:
@@ -2632,6 +3251,273 @@ def _evaluate_pipeline(
     return None
 
 
+def _inspect_git_sequence_step(
+    argv: Sequence[str],
+    state: dict[str, object],
+    audit_path: str,
+    py_cmd: str,
+) -> str | None:
+    """Track multi-statement clone equivalents in one command:
+    `git init` -> remote URL `fetch` (or `remote add <name> <url>` + `fetch <name>`) -> `checkout`/`switch`/`reset --hard`/`merge`/`rebase`."""
+    eff = _unwrap_all_transparent_for_inspect(argv)
+    if not eff:
+        return None
+
+    # Track directory changes so `git init x; cd x; git fetch ...` maps to the same repository key
+    head = _cmd_basename(eff[0])
+    if head in {"cd", "chdir", "pushd", "set-location", "sl"}:
+        target = next((t for t in eff[1:] if not t.startswith("-")), "")
+        if target:
+            state["cwd"] = _seq_join_path(str(state.get("cwd", ".")), [target])
+        return None
+
+    info = _parse_git_invocation_ex(eff)
+    if info is None:
+        return None
+    subcmd: str = info["subcmd"]  # type: ignore[assignment]
+    sub_args: list[str] = info["sub_args"]  # type: ignore[assignment]
+    if not subcmd:
+        return None
+    safe_now = _git_safe_flags_ok(info["last_config"], info["dangerous_keys"])  # type: ignore[arg-type]
+    dirs: list[str] = info["dirs"]  # type: ignore[assignment]
+    base_key = _seq_join_path(str(state.get("cwd", ".")), dirs)
+    repos: dict[str, dict[str, object]] = state.setdefault("repos", {})  # type: ignore[assignment]
+
+    def _entry(key: str) -> dict[str, object]:
+        return repos.setdefault(key, {"init": False, "fetch": False, "fetch_safe": True, "remotes": set()})
+
+    def _matching(key: str) -> list[dict[str, object]]:
+        if key == "*":
+            return list(repos.values())
+        out = [repos[key]] if key in repos else []
+        if "*" in repos:
+            out.append(repos["*"])
+        return out
+
+    def _remotes(key: str) -> set[str]:
+        names: set[str] = set()
+        for r in _matching(key):
+            names |= r["remotes"]  # type: ignore[operator]
+        return names
+
+    def _norm(t: str) -> str:
+        return _normalize_ps_backticks(_strip_outer_quotes(t)).lower()
+
+    if subcmd == "init":
+        init_pos = next((t for t in _positional_args(sub_args, frozenset({"--template", "--separate-git-dir", "-b", "--initial-branch", "--object-format", "--ref-format", "--shared"})) ), "")
+        key = _seq_join_path(base_key, [init_pos]) if init_pos else base_key
+        _entry(key)["init"] = True
+        return None
+
+    if subcmd == "remote":
+        pos = _positional_args(sub_args, frozenset({"-t", "-m", "--track", "--master"}))
+        if len(pos) >= 3 and pos[0].lower() in {"add", "set-url"} and _looks_like_remote_git_url(pos[2]):
+            _entry(base_key)["remotes"].add(_norm(pos[1]))  # type: ignore[union-attr]
+        return None
+
+    if subcmd == "config":
+        kv = _parse_git_config_write(sub_args)
+        if kv:
+            m = re.match(r"^remote\.(.+)\.url$", kv[0])
+            if m and _looks_like_remote_git_url(kv[1]):
+                _entry(base_key)["remotes"].add(m.group(1).lower())  # type: ignore[union-attr]
+        return None
+
+    def _has_remote_target() -> bool:
+        if any(_looks_like_remote_git_url(t) for t in sub_args):
+            return True
+        names = _remotes(base_key)
+        if not names:
+            return False
+        pos = [_norm(t) for t in _positional_args(sub_args, frozenset({"--depth", "-j", "--jobs", "--upload-pack", "--negotiation-tip", "--refmap", "-o", "--server-option", "--shallow-since", "--shallow-exclude", "--deepen", "--recurse-submodules-default", "--submodule-prefix"}))]
+        # Bare `git fetch` / `git pull` (implicit default remote) or `--all` targets configured remotes
+        return not pos or any(p in names for p in pos) or "--all" in sub_args
+
+    if subcmd == "fetch":
+        if _has_remote_target():
+            for r in [*_matching(base_key), _entry(base_key)]:
+                r["fetch"] = True
+                r["fetch_safe"] = bool(r["fetch_safe"]) and safe_now
+        return None
+
+    clone_equiv_msg = (
+        "Blocked by preflight_guard: multi-step `git init` + remote fetch + checkout/reset sequence is "
+        "equivalent to `git clone` without preflight audit. "
+        f'(1) Audit first: {py_cmd} "{audit_path}" --github OWNER/REPO  '
+        "(2) Clone safely: git clone -c core.hooksPath=/dev/null -c core.fsmonitor=false <REPO_URL>"
+    )
+
+    matching = _matching(base_key)
+    inited = [r for r in matching if r["init"]]
+    if not inited:
+        return None
+
+    if subcmd == "pull":
+        if _has_remote_target() and not safe_now:
+            return clone_equiv_msg
+        return None
+
+    fetched = [r for r in inited if r["fetch"]]
+    if not fetched:
+        return None
+    materializes = subcmd in GIT_WORKTREE_MATERIALIZE_SUBCMDS or (
+        subcmd == "reset" and any(t.lower() in {"--hard", "--merge", "--keep"} for t in sub_args)
+    )
+    if materializes and not (safe_now and all(r["fetch_safe"] for r in fetched)):
+        return clone_equiv_msg
+    return None
+
+
+GIT_WORKTREE_MATERIALIZE_SUBCMDS = frozenset({
+    "checkout", "switch", "merge", "rebase", "restore", "worktree", "read-tree", "checkout-index",
+    "cherry-pick",
+})
+
+
+def _positional_args(args: Sequence[str], value_flags: frozenset[str]) -> list[str]:
+    """Return positional arguments, skipping options and the values of space-separated value flags."""
+    out: list[str] = []
+    i = 0
+    n = len(args)
+    while i < n:
+        tok = args[i]
+        if tok == "--":
+            out.extend(args[i + 1 :])
+            break
+        if tok in value_flags or tok.lower() in value_flags:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _seq_join_path(base: str, parts: Sequence[str]) -> str:
+    """Join directory components into a normalized repository key; runtime-resolved parts yield '*'."""
+    cur = base or "."
+    for raw in parts:
+        p = _strip_outer_quotes(str(raw)).strip()
+        if not p:
+            continue
+        if cur == "*" or re.search(r"[$%`(]", p) or p in {"-", "~"} or p.startswith("~"):
+            return "*"
+        p = p.replace("\\", "/")
+        if p.startswith("/") or re.match(r"^[A-Za-z]:", p):
+            cur = p
+        else:
+            cur = f"{cur}/{p}"
+    return posixpath.normpath(cur).lower()
+
+
+_GUARD_HEREDOC_RE = re.compile(
+    r"<<-?\s*(\\?['\"]?)([A-Za-z_][A-Za-z0-9_-]*)['\"]?([^\r\n]*)\r?\n([\s\S]{0,200000}?)\r?\n[ \t]*\2(?=\s|$)",
+)
+HEREDOC_INTERPRETER_RE = re.compile(
+    r"^(?:python(?:\d+(?:\.\d+)*)?|py|pypy3?|node|nodejs|bun|deno|ruby|perl|php|lua|R|Rscript|osascript|tclsh|wish)$",
+    re.I,
+)
+HEREDOC_TEXT_WRITER_BINS = frozenset({"cat", "tee", "type", "more", "wc", "sort", "head", "tail", "less", "pbcopy", "clip"})
+CODE_NET_FETCH_RE = re.compile(
+    r"(?:\burlopen\b|\burllib\b|\brequests\s*\.\s*(?:get|post|request)\b|\bhttpx\b|\bhttp\.client\b|\bfetch\s*\(|"
+    r"\bhttps?\s*\.\s*(?:get|request)\s*\(|\baxios\b|\bopen-uri\b|\bNet::HTTP\b|\bLWP::|\bHTTP::Tiny\b|"
+    r"\bfile_get_contents\s*\(\s*['\"]https?:|\bcurl_exec\b|\bDownloadString\b|\bInvoke-(?:WebRequest|RestMethod)\b|\bsocket\b)",
+    re.I,
+)
+CODE_EXEC_SINK_RE = re.compile(
+    r"(?:\bexec\s*\(|\beval\s*\(|\bos\s*\.\s*(?:system|popen|exec[lv]p?e?)\b|\bsubprocess\b|\bpty\s*\.\s*spawn\b|"
+    r"\bchild_process\b|\bexecSync\b|\bspawnSync\b|\bexecFileSync\b|\bnew\s+Function\b|\bFunction\s*\(|"
+    r"\bDeno\s*\.\s*(?:run|Command)\b|\bBun\s*\.\s*spawn|\bsystem\s*\(|\bshell_exec\b|\bpassthru\b|"
+    r"\bInvoke-Expression\b|\bIO\.popen\b|\bKernel\.exec\b|\bimport\s*\(|\b__import__\b|\bmarshal\.loads\b|\bpickle\.loads\b)",
+    re.I,
+)
+REMOTE_URL_LITERAL_RE = re.compile(r"https?://", re.I)
+REMOTE_IMPORT_RE = re.compile(
+    r"(?:\bimport\s*\(\s*[`'\"]\s*https?://|\brequire\s*\(\s*[`'\"]\s*https?://|\bfrom\s+[`'\"]\s*https?://|"
+    r"\bimport\s+[`'\"]\s*https?://)",
+    re.I,
+)
+
+
+def _code_has_remote_exec(code: str) -> bool:
+    """True when interpreter source fetches remote content and executes code/commands (multi-line aware),
+    or imports a module straight from an http(s) URL."""
+    if not code:
+        return False
+    norm = _normalize_for_matching(code)
+    if REMOTE_IMPORT_RE.search(norm):
+        return True
+    return bool(
+        REMOTE_URL_LITERAL_RE.search(norm) and CODE_NET_FETCH_RE.search(norm) and CODE_EXEC_SINK_RE.search(norm)
+    )
+
+
+def _heredoc_sink_argv(cmd: str, start: int, trailer: str) -> list[str]:
+    """Return the argv of the command that actually receives a heredoc body."""
+    if "|" in trailer:
+        after = trailer.split("|", 1)[1]
+        cands = _tokenize_candidates(after)
+        if cands and cands[0]:
+            return _unwrap_all_transparent_for_inspect(cands[0])
+    line_start = max(cmd.rfind("\n", 0, start), cmd.rfind(";", 0, start), cmd.rfind("&", 0, start), cmd.rfind("|", 0, start))
+    head = cmd[line_start + 1 : start]
+    cands = _tokenize_candidates(head)
+    if cands and cands[0]:
+        return _unwrap_all_transparent_for_inspect(cands[0])
+    return []
+
+
+def _process_heredocs(
+    cmd: str,
+    audit_path: str,
+    py_cmd: str,
+    dropper_pat: re.Pattern[str],
+    depth: int,
+) -> tuple[str | None, str]:
+    """Evaluate heredoc bodies by receiving command and return (error, command-with-bodies-removed)."""
+    pieces: list[str] = []
+    last = 0
+    for hd_m in _GUARD_HEREDOC_RE.finditer(cmd):
+        quoted = bool(hd_m.group(1))
+        trailer = hd_m.group(3) or ""
+        body = hd_m.group(4) or ""
+        sink = _heredoc_sink_argv(cmd, hd_m.start(), trailer)
+        sink_cmd = _cmd_basename(sink[0]) if sink else ""
+        if body.strip():
+            if sink_cmd and HEREDOC_INTERPRETER_RE.match(sink_cmd):
+                if _code_has_remote_exec(body):
+                    return (
+                        "Blocked by preflight_guard: interpreter heredoc fetches remote content and executes it. "
+                        f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
+                    ), cmd
+                if PYTHON_BIN_RE.match(sink_cmd):
+                    for inner in _extract_python_inline_subcommands(body):
+                        err = (
+                            _evaluate_argv(inner, audit_path, py_cmd, dropper_pat, depth + 1)
+                            if isinstance(inner, list)
+                            else _evaluate_string(inner, audit_path, py_cmd, dropper_pat, depth + 1)
+                        )
+                        if err:
+                            return err, cmd
+            elif sink_cmd in HEREDOC_TEXT_WRITER_BINS:
+                if not quoted:
+                    for sub_cmd in _extract_embedded_commands(body):
+                        err = _evaluate_string(sub_cmd, audit_path, py_cmd, dropper_pat, depth + 1)
+                        if err:
+                            return err, cmd
+            else:
+                err = _evaluate_string(body, audit_path, py_cmd, dropper_pat, depth + 1)
+                if err:
+                    return err, cmd
+        body_start = hd_m.start(4)
+        pieces.append(cmd[last:body_start])
+        last = hd_m.end(4)
+    pieces.append(cmd[last:])
+    return None, "".join(pieces)
+
+
 def _evaluate_string(
     cmd: str,
     audit_path: str,
@@ -2656,8 +3542,17 @@ def _evaluate_string(
         if bad:
             return f"Blocked by preflight_guard: dangerous environment override '{bad}' can execute arbitrary commands."
 
+    # Heredoc bodies: route by the receiving command. Shell sinks -> evaluate as shell; interpreter sinks ->
+    # multi-line remote fetch + exec check; plain writers (`cat <<'EOF' > file`) -> literal text (quoted
+    # delimiter) or command substitutions only (unquoted). Bodies are removed before statement splitting.
+    scan_cmd = cmd
+    if "<<" in cmd and depth < MAX_UNWRAP_DEPTH:
+        hd_err, scan_cmd = _process_heredocs(cmd, audit_path, py_cmd, dropper_pat, depth)
+        if hd_err:
+            return hd_err
+
     # Extract embedded subexpressions from raw string BEFORE PS backtick normalization
-    embedded = _extract_embedded_commands(cmd)
+    embedded = _extract_embedded_commands(scan_cmd)
     if embedded:
         if depth >= MAX_UNWRAP_DEPTH:
             return "Blocked by preflight_guard: command subexpression nesting depth exceeded limit (fail-closed)."
@@ -2666,13 +3561,19 @@ def _evaluate_string(
             if err:
                 return err
 
-    for stmt in _split_statements(cmd):
+    git_seq_state: dict[str, object] = {"cwd": ".", "repos": {}}
+    for stmt in _split_statements(scan_cmd):
         if dropper_pat.search(_normalize_ps_backticks(stmt)):
             return (
                 "Blocked by preflight_guard: remote script execution or encoded dropper chain is forbidden. "
                 f'Audit the source read-only first: {py_cmd} "{audit_path}" --github OWNER/REPO'
             )
         stages = _split_pipeline(stmt)
+        for st in stages:
+            for toks in _tokenize_candidates(st):
+                seq_err = _inspect_git_sequence_step(toks, git_seq_state, audit_path, py_cmd)
+                if seq_err:
+                    return seq_err
         err = _evaluate_pipeline(stages, audit_path, py_cmd, dropper_pat, depth)
         if err:
             return err

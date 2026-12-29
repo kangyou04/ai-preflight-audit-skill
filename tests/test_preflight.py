@@ -403,7 +403,8 @@ class TestV34RedTeamFixes(unittest.TestCase):
             _write(root, "mod.pyc", b"\xcb\x0d\x0d\x0a" + b"\x00" * 32)
             report = pa.scan_local_path(root)
             cats_sev = {(f["category"], f["severity"]) for f in report["findings"]}
-            self.assertIn(("oversized_high_risk", "HIGH"), cats_sev)
+            # v3.9.1: local large high-risk files are scanned in full (no head+tail INCOMPLETE gap)
+            self.assertIn(("large_file_full_scan", "INFO"), cats_sev)
             self.assertIn(("agent_instruction_injection", "CRITICAL"), cats_sev)
             self.assertIn(("vscode_prepopulated_workspace_bin", "HIGH"), cats_sev)
             self.assertIn(("skipped_dep_dir", "WARN"), cats_sev)

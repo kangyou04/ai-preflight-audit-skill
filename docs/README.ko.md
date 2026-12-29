@@ -1,4 +1,4 @@
-# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9)
+# AI Preflight Audit Skill (`external-repo-preflight-audit` v3.9.1)
 
 [![Security & Unit Tests](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml/badge.svg)](https://github.com/kangyou04/ai-preflight-audit-skill/actions/workflows/security-scan.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
@@ -21,11 +21,11 @@
 - **숨은 프롬프트 인젝션:** 무료 프롬프트·Copilot 지침(`.instructions.md`/`.prompt.md`)·문서 속 보이지 않는 유니코드, 제휴 링크 강제 삽입, 웹훅으로 정보 유출
 - **Hugging Face 모델 위험:** pickle 역직렬화(`.pt/.pth/.ckpt/.bin/.pkl`), Keras/HDF5 `Lambda` 레이어(`.keras/.h5`), `trust_remote_code=True`, `chat_template`/`.jinja` Jinja2 SSTI
 
-## 점검 범위 (v3.9)
+## 점검 범위 (v3.9.1)
 
 | 영역 | 점검 내용 |
 | :--- | :--- |
-| 인코딩 & 엄격 파싱 | UTF-8 BOM·UTF-16LE/BE·UTF-32 자동 디코딩, 텍스트/설정 내 NUL 바이트·손상된 고위험 JSON/TOML·용량 초과 고위험 설정/스크립트(로컬 앞뒤 슬라이스 스캔)·잘린 원격 트리·Git LFS 포인터·원격 미조회 고위험 파일을 조용히 통과시키지 않고 차단 |
+| 인코딩 & 엄격 파싱 | UTF-8 BOM·UTF-16LE/BE·UTF-32 자동 디코딩, 텍스트/설정 내 NUL 바이트·손상된 고위험 JSON/TOML·미검증 원격 심볼릭 링크·64 MB 초과 로컬 파일을 차단하고(2~64 MB 로컬 고위험/코드 파일은 중첩 청크로 전체 스캔), 원격 조회 한도 초과(40파일 상한·500 KB 초과 원격 파일·잘린 트리·Git LFS 포인터·HF 설정/GGUF 상한)만 있을 때는 종료 코드 `3`(`INCOMPLETE`)으로 분리 |
 | 열기·클론 시 자동 실행 & 승인 우회 | `.vscode/tasks.json` `folderOpen`, `.vscode/settings.json`(`task.allowAutomaticTasks`, `chat.tools.autoApprove`, `terminal.integrated.env.*`/`profiles.*`, `git.path`·사전 포함된 `.venv` 바이너리 가로채기), `.vscode/launch.json`, `*.code-workspace`, 에이전트 `hooks`/`hooks.json`/`enableAllProjectMcpServers`/`bypassPermissions`/`dangerouslyDisableSandbox`/훅 은폐 키/API Base URL 변조(`ANTHROPIC_BASE_URL` 등), `.devcontainer`, `.envrc`, `.github/setup.js`, `.husky/`, 워크플로(`pull_request_target` 시크릿 유출·PromptPwnd) |
 | Git & 서브모듈 | `.git/config` INI(한 줄 `[sec] k = v` 구문 포함: `fsmonitor`, `hooksPath`, `sshCommand`, `gitProxy`, `remote.*.uploadpack`/`receivepack`/`ext::`, 위험 `pager`/`editor`/`askpass`, 셸 alias, `diff.command`/`merge.driver`, 엄격한 `git-lfs` 검증, 셸 credential helper, 저장소 내 `[include]` 재귀 추적), `.gitmodules`(`update = !명령`, `ext::`, 옵션 인젝션 URL, 경로 이탈), 압축파일 속 활성 `.git/hooks/*` |
 | 에이전트 지침 & 프롬프트 인젝션 | `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SOUL.md`, `MEMORY.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.clinerules`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` — 드로퍼·macOS `osascript`, 영/한 지시 무시·사용자 은폐 지시, ToxicSkills 순수 자연어 비밀 환경변수 유출, OWASP AST05 외부 문서 URL 러그풀, 빈줄 패딩 우회 및 최대 64 KB HTML/마크다운 주석·`<IMPORTANT>` 태그 인젝션, CSS/KaTeX 숨김 텍스트, 마크다운 이미지·Camo·JSON `$schema`·DNS 렌더링 유출, Rules File Backdoor·메모리/설정 변조, 동적 선실행·YAML `Action-Required`(`--github` 원격 `SKILL.md` 스크립트 추적 포함), 가짜 스킬/OpenClawCLI 트랩, MCP Tool Shadowing, 외부 AI 지침 파일 목록 상시 안내(`agent_instruction_present`) |
@@ -47,7 +47,7 @@ python scripts/preflight_audit.py --path ./some-repo            # 로컬 폴더 
 # 옵션: --fail-on WARN|HIGH|CRITICAL (기본 HIGH)  --json  --max-remote-files N  --version
 ```
 
-Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차단할 항목 발견, `1` 오류.
+Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차단할 항목 발견, `3` 원격 일부 미검사(통과 아님 — 훅·심볼릭 링크 비활성 플래그로 안전 클론 후 `--path` 재검사), `1` 오류.
 
 심각도: `CRITICAL` 알려진 공격 방식 · `HIGH` 위험성이 커서 진행 전 확인 필요 · `WARN` 눈여겨볼 항목이지만 대개 정상(문서 속 패턴 설명, `npx` MCP 등) · `INFO` 참고용
 
@@ -57,7 +57,7 @@ Linux/macOS는 `python3`로 실행하세요. 종료 코드: `0` 통과, `2` 차�
 
 ### 방법 A: 선택형 대화식 설치 마법사 (권장 — 직접 범위 선택)
 
-[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.9.0.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
+[Releases](https://github.com/kangyou04/ai-preflight-audit-skill/releases)에서 `ai-preflight-audit-skill-v3.9.1.zip`을 받아 SHA-256을 확인하고 압축을 푼 뒤 실행하세요.
 
 ```bash
 python scripts/setup.py            # Windows (Linux/macOS는 python3)
@@ -87,7 +87,7 @@ PC에 설치된 AI 에이전트(`Antigravity`, `Claude Code`, `Codex`, `Gemini C
 #### Windows (PowerShell)
 
 ```powershell
-$ver  = "v3.9.0"
+$ver  = "v3.9.1"
 $base = "https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$ver"
 $dst  = "$env:USERPROFILE\.gemini\config\skills\external-repo-preflight-audit"   # 위 표에 맞게 변경
 New-Item -ItemType Directory -Force -Path "$dst\scripts" | Out-Null
@@ -106,7 +106,7 @@ foreach ($pair in @(@("SKILL.md", "$dst\SKILL.md"), @("preflight_audit.py", "$ds
 #### Linux / macOS
 
 ```bash
-VER=v3.9.0
+VER=v3.9.1
 BASE="https://github.com/kangyou04/ai-preflight-audit-skill/releases/download/$VER"
 DST="$HOME/.gemini/config/skills/external-repo-preflight-audit"   # 위 표에 맞게 변경
 mkdir -p "$DST/scripts" && cd "$DST"
@@ -127,7 +127,7 @@ mv preflight_audit.py scripts/ && rm SHA256SUMS.txt
 python -m unittest discover -s tests -v
 ```
 
-푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 **94개** 단위·회귀 테스트(1차 레드팀 PoC 57건 + 교차 모델 레드팀 우회 39건·오탐 6건 + 래퍼·페이로드 변형 조합 384건 포함, 발견된 우회 사례를 테스트로 계속 추가 중)를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
+푸시할 때마다 Ubuntu · Windows · macOS(+ Python 3.10)에서 **121개** 단위·회귀 테스트(1차 레드팀 PoC 57건 + v3.9 교차 모델 레드팀 우회 39건·오탐 6건 + v3.9.1 스폿 체크 28건·정상 15건 + B단계 교차 모델 레드팀 우회 32건·오탐 8건 + 래퍼·페이로드 변형 조합 384건 포함, 발견된 우회 사례를 테스트로 계속 추가 중)를 돌리고, 이 저장소 자체를 점검하고, Aqua Security Trivy 스캔을 실행합니다(모든 GitHub Actions는 40자 커밋 SHA로 고정). 태그 릴리스에는 `SHA256SUMS.txt`가 함께 올라갑니다.
 
 오탐률 측정([docs/FP_BENCHMARK.md](FP_BENCHMARK.md), 2026-12-24 기준 인기 GitHub 저장소 **35개**, `--github` 기본 `--max-remote-files=40`): **15/35** 통과(`HIGH+` 0건), **2/35**는 40파일 상한 초과(`uninspected_high_risk`)만 발생, **18/35**는 실제 커밋된 실행 파일·`SessionStart`/`folderOpen` 훅·워크플로 다운로드 스크립트·비공식 의존성 등 검토 대상 항목이 탐지되었습니다.
 

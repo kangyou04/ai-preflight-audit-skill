@@ -98,6 +98,8 @@ def run_benchmark(repos: list[str], max_remote_files: int = 40, use_gh_auth: boo
                 "inspected_files": 0,
                 "ref": "",
                 "counts": {"CRITICAL": 0, "HIGH": 0, "WARN": 0, "INFO": 0},
+                "outcome": "ERROR",
+                "exit_code": 1,
                 "blocking_count": 0,
                 "blocking_findings": [],
                 "error": "",
@@ -105,6 +107,7 @@ def run_benchmark(repos: list[str], max_remote_files: int = 40, use_gh_auth: boo
             try:
                 rep = pa.audit_github_remote(repo, max_files=max_remote_files)
                 counts = pa.severity_counts(rep["findings"])
+                outcome, exit_code = pa.classify_audit_outcome(rep["findings"], "HIGH")
                 blocking = [
                     {
                         "severity": f["severity"],
@@ -121,6 +124,8 @@ def run_benchmark(repos: list[str], max_remote_files: int = 40, use_gh_auth: boo
                         "inspected_files": int(rep.get("inspected_files") or 0),
                         "ref": str(rep.get("ref") or ""),
                         "counts": counts,
+                        "outcome": outcome,
+                        "exit_code": exit_code,
                         "blocking_count": len(blocking),
                         "blocking_findings": blocking,
                     }
@@ -145,8 +150,9 @@ def _summarize_categories(blocking_findings: list[dict[str, str]]) -> str:
 def render_markdown(results: list[dict[str, Any]], audit_date: str) -> str:
     ok_rows = [r for r in results if r["status"] == "ok"]
     err_rows = [r for r in results if r["status"] != "ok"]
-    clean_rows = [r for r in ok_rows if r["blocking_count"] == 0]
-    flagged_rows = [r for r in ok_rows if r["blocking_count"] > 0]
+    pass_rows = [r for r in ok_rows if r.get("outcome") == "PASS"]
+    incomplete_rows = [r for r in ok_rows if r.get("outcome") == "INCOMPLETE"]
+    block_rows = [r for r in ok_rows if r.get("outcome") == "BLOCK"]
 
     lines: list[str] = [
         "# False-Positive Benchmark (`--github` mode)",
@@ -154,23 +160,24 @@ def render_markdown(results: list[dict[str, Any]], audit_date: str) -> str:
         f"- **Date:** {audit_date}",
         f"- **Tool version:** `preflight_audit.py` v{pa.__version__}",
         f"- **Repositories audited:** {len(results)} (succeeded: {len(ok_rows)}, errors: {len(err_rows)})",
-        f"- **Pass (`HIGH+` = 0):** {len(clean_rows)} / {len(ok_rows)}",
-        f"- **Flagged (`HIGH+` >= 1):** {len(flagged_rows)} / {len(ok_rows)}",
+        f"- **PASS (exit 0):** {len(pass_rows)} / {len(ok_rows)}",
+        f"- **INCOMPLETE (exit 3):** {len(incomplete_rows)} / {len(ok_rows)}",
+        f"- **BLOCK (exit 2):** {len(block_rows)} / {len(ok_rows)}",
         "- **Method:** Read-only `scripts/fp_benchmark.py` using `gh api` authentication; no repository cloned, no external reporting.",
         "",
         "## Summary Table",
         "",
-        "| Date | Repository | Ref | Files | Inspected | CRITICAL | HIGH | HIGH+ Total | Categories |",
-        "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
+        "| Date | Repository | Ref | Files | Inspected | Result | CRITICAL | HIGH | HIGH+ Total | Categories |",
+        "| :--- | :--- | :--- | ---: | ---: | :--- | ---: | ---: | ---: | :--- |",
     ]
     for r in results:
         if r["status"] != "ok":
-            lines.append(f"| {audit_date} | `{r['repo']}` | - | - | - | - | - | ERROR | `{r['error'][:80]}` |")
+            lines.append(f"| {audit_date} | `{r['repo']}` | - | - | - | ERROR | - | - | ERROR | `{r['error'][:80]}` |")
             continue
         c = r["counts"]
         lines.append(
             f"| {audit_date} | `{r['repo']}` | `{r['ref']}` | {r['files']} | {r['inspected_files']} | "
-            f"{c['CRITICAL']} | {c['HIGH']} | **{r['blocking_count']}** | {_summarize_categories(r['blocking_findings'])} |"
+            f"**{r.get('outcome', 'BLOCK')}** | {c['CRITICAL']} | {c['HIGH']} | **{r['blocking_count']}** | {_summarize_categories(r['blocking_findings'])} |"
         )
     lines.append("")
     return "\n".join(lines)

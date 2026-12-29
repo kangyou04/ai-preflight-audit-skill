@@ -217,24 +217,27 @@ class TestAuditRedteamV39Stage2(unittest.TestCase):
             _write(root, "setup.py", f"# pad\n{pad}import os\n{sys_line}")
             rep = pa.scan_local_path(root)
             cats = _cats(rep["findings"], "HIGH")
-            self.assertIn("oversized_high_risk", cats)
+            # v3.9.1: local >2 MB code is scanned in full (overlapping chunks), not head+tail only
+            self.assertIn("large_file_full_scan", {f["category"] for f in rep["findings"]})
             self.assertIn("active_dropper_exec", cats)
 
-        # 2) setup.py > 2 MB with payload hidden in the middle (not in head/tail) -> still HIGH (oversized_high_risk)
+        # 2) setup.py > 2 MB with payload hidden in the middle (not in head/tail) -> detected by full scan
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             half = ("#" * 120 + "\n") * 9000
             _write(root, "setup.py", f"# pad\n{half}import os\n{sys_line}{half}")
             rep = pa.scan_local_path(root)
-            self.assertIn("oversized_high_risk", _cats(rep["findings"], "HIGH"))
+            self.assertIn("active_dropper_exec", _cats(rep["findings"], "HIGH"))
 
-        # 3) Install hook referenced oversized script -> HIGH (oversized_high_risk)
+        # 3) Install hook referenced oversized (benign) script -> read in full, nothing left uninspected
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _write(root, "package.json", json.dumps({"name": "x", "scripts": {"postinstall": "node scripts/init.js"}}))
             _write(root, "scripts/init.js", ("//" + "a" * 120 + "\n") * 17000 + "console.log('ok');\n")
             rep = pa.scan_local_path(root)
-            self.assertIn("oversized_high_risk", _cats(rep["findings"], "HIGH"))
+            all_cats = {f["category"] for f in rep["findings"]}
+            self.assertIn("large_file_full_scan", all_cats)
+            self.assertNotIn("oversized_high_risk", all_cats)
 
         # 4) Generic oversized code file with tail dropper -> scanned via head+tail slices and blocked
         with tempfile.TemporaryDirectory() as td:
@@ -249,7 +252,7 @@ class TestAuditRedteamV39Stage2(unittest.TestCase):
             _write(root, "src/generated.py", f"# data\n{pad}X = 1\n")
             rep = pa.scan_local_path(root)
             self.assertEqual(_blocking(rep["findings"]), [])
-            self.assertIn("skipped_large", _cats(rep["findings"], "INFO"))
+            self.assertIn("large_file_full_scan", _cats(rep["findings"], "INFO"))
 
         # 6) Remote --github oversized setup.py -> HIGH (oversized_high_risk)
         meta = {"full_name": "evil/pkg", "default_branch": "main"}
